@@ -4,14 +4,21 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../booru_site.dart';
 import 'app_network_service.dart';
 
 class NetworkSettingsPage extends StatefulWidget {
-  const NetworkSettingsPage({super.key, this.service, this.browserManaged});
+  const NetworkSettingsPage({
+    super.key,
+    this.service,
+    this.browserManaged,
+    this.site = BooruSite.danbooru,
+  });
 
   final AppNetworkService? service;
   @visibleForTesting
   final bool? browserManaged;
+  final BooruSite site;
 
   @override
   State<NetworkSettingsPage> createState() => _NetworkSettingsPageState();
@@ -23,6 +30,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
   final _port = TextEditingController();
   late final AppNetworkService _service;
   NetworkMode _mode = NetworkMode.environment;
+  bool _directMedia = false;
   bool _ready = false;
   bool _saving = false;
   String? _saveError;
@@ -38,20 +46,18 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
       mode: _mode,
       host: _host.text.trim(),
       port: int.tryParse(_port.text) ?? 0,
+      directMedia: _directMedia,
     );
     // Discard an invalid manual endpoint when the user explicitly switches
     // away from manual proxying; credentials never enter saved preferences.
     return !_manual && draft.validate() != null
-        ? NetworkSettings(mode: _mode)
+        ? NetworkSettings(mode: _mode, directMedia: _directMedia)
         : draft;
   }
 
   bool get _dirty => !_browserManaged && _draft != _service.settings;
 
-  static final _sampleUri = Uri.https('danbooru.donmai.us', '/posts.json', {
-    'limit': '1',
-    'tags': 'rating:g',
-  });
+  Uri get _sampleUri => widget.site.sampleApiUri;
 
   @override
   void initState() {
@@ -68,6 +74,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
       _mode = settings.mode;
       _host.text = settings.host;
       _port.text = settings.port.toString();
+      _directMedia = settings.directMedia;
       _ready = true;
     });
   }
@@ -121,7 +128,11 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
     });
     final result = cdn
         ? await _testCdn(token)
-        : await _service.probe(_sampleUri, cancelToken: token);
+        : await _service.probe(
+            _sampleUri,
+            cancelToken: token,
+            channel: NetworkTrafficChannel.api,
+          );
     if (!mounted || token.isCancelled) return;
     setState(() {
       if (cdn) {
@@ -141,6 +152,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
         cancelToken: token,
         timeout: const Duration(seconds: 15),
         retry: false,
+        channel: NetworkTrafficChannel.api,
       );
       if (response.statusCode != 200) {
         return NetworkProbeResult(
@@ -155,9 +167,15 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
       String? preview;
       if (posts is List) {
         for (final post in posts) {
-          if (post is Map && post['preview_file_url'] is String) {
-            preview = post['preview_file_url'] as String;
-            break;
+          if (post is Map) {
+            final candidate =
+                post['preview_file_url'] ??
+                post['preview_url'] ??
+                post['sample_url'];
+            if (candidate is String && candidate.isNotEmpty) {
+              preview = candidate;
+              break;
+            }
           }
         }
       }
@@ -172,7 +190,11 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
           message: 'API 未返回可测试的图片地址，请稍后重试。',
         );
       }
-      return _service.probe(uri, cancelToken: token);
+      return _service.probe(
+        uri,
+        cancelToken: token,
+        channel: NetworkTrafficChannel.media,
+      );
     } catch (error) {
       return NetworkProbeResult(
         host: '图片 CDN',
@@ -240,7 +262,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
                                 initialValue: _mode,
                                 isExpanded: true,
                                 decoration: const InputDecoration(
-                                  labelText: '代理模式',
+                                  labelText: '代理模式（API 与元数据）',
                                   border: OutlineInputBorder(),
                                 ),
                                 items: const [
@@ -326,6 +348,20 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
                                   '当前支持无需账号密码的代理。应用不会保存代理密码，也不会忽略 HTTPS 证书错误。',
                                 ),
                               ],
+                              const SizedBox(height: 12),
+                              SwitchListTile(
+                                key: const ValueKey('direct-media'),
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('强制直连拉图（图片 CDN 分流）'),
+                                subtitle: const Text(
+                                  '仅拉取图片、动图与视频时强制直连，绕过代理节省流量；拉取作品列表与标签数据仍走代理。',
+                                ),
+                                value: _directMedia,
+                                onChanged: _saving || _testing != null
+                                    ? null
+                                    : (value) =>
+                                          setState(() => _directMedia = value),
+                              ),
                               const SizedBox(height: 16),
                               Align(
                                 alignment: Alignment.centerLeft,
@@ -353,7 +389,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
                       Text(
                         _dirty
                             ? '请先保存设置，再测试当前连接。'
-                            : 'API 与图片 CDN 分别检查。检查只读取少量数据，不下载完整图片。',
+                            : 'API 与图片 CDN 分别按各自实际路由检查（开启强制直连拉图时，CDN 检查直连）。',
                       ),
                       const SizedBox(height: 12),
                       Wrap(

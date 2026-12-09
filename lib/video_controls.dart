@@ -144,89 +144,98 @@ class _DanbooruVideoPlayerState extends State<DanbooruVideoPlayer> {
         .clamp(0, maxMs.toInt())
         .toDouble();
 
-    return Container(
-      padding: EdgeInsets.fromLTRB(
-        8,
-        widget.compact ? 4 : 8,
-        8,
-        widget.compact ? 4 : 10,
-      ),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Colors.transparent, Colors.black.withValues(alpha: 0.72)],
+    // Absorb tap and long-press gestures inside the control bar so seeking or
+    // holding buttons never triggers the parent TimedMediaHoldGesture save/drag.
+    return GestureDetector(
+      key: const ValueKey('video-controls-bar'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {},
+      onLongPress: () {},
+      onLongPressStart: (_) {},
+      child: Container(
+        padding: EdgeInsets.fromLTRB(
+          8,
+          widget.compact ? 4 : 8,
+          8,
+          widget.compact ? 4 : 10,
         ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                tooltip: value.isPlaying ? '暂停' : '播放',
-                color: Colors.white,
-                icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
-                onPressed: _togglePlay,
-              ),
-              Expanded(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    '${_formatDuration(position)} / ${_formatDuration(duration)}',
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Colors.transparent, Colors.black.withValues(alpha: 0.72)],
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                IconButton(
+                  tooltip: value.isPlaying ? '暂停' : '播放',
+                  color: Colors.white,
+                  icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+                  onPressed: _togglePlay,
+                ),
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '${_formatDuration(position)} / ${_formatDuration(duration)}',
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                    ),
                   ),
                 ),
+                _buildSpeedButton(),
+                if (widget.onOpenFullScreen != null)
+                  IconButton(
+                    tooltip: '全屏',
+                    color: Colors.white,
+                    icon: const Icon(Icons.fullscreen),
+                    onPressed: widget.onOpenFullScreen,
+                  ),
+              ],
+            ),
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
               ),
-              _buildSpeedButton(),
-              if (widget.onOpenFullScreen != null)
-                IconButton(
-                  tooltip: '全屏',
-                  color: Colors.white,
-                  icon: const Icon(Icons.fullscreen),
-                  onPressed: widget.onOpenFullScreen,
-                ),
-            ],
-          ),
-          SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 3,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+              child: Slider(
+                min: 0,
+                max: maxMs,
+                value: currentMs,
+                onChangeStart: (value) {
+                  setState(() {
+                    _isSeeking = true;
+                    _dragPositionMs = value;
+                  });
+                },
+                onChanged: (value) {
+                  setState(() {
+                    _dragPositionMs = value;
+                  });
+                },
+                onChangeEnd: (value) async {
+                  try {
+                    await _controller.seekTo(
+                      Duration(milliseconds: value.round()),
+                    );
+                  } on Object {
+                    _showPlaybackError();
+                  }
+                  if (!mounted) return;
+                  setState(() {
+                    _isSeeking = false;
+                    _dragPositionMs = null;
+                  });
+                },
+              ),
             ),
-            child: Slider(
-              min: 0,
-              max: maxMs,
-              value: currentMs,
-              onChangeStart: (value) {
-                setState(() {
-                  _isSeeking = true;
-                  _dragPositionMs = value;
-                });
-              },
-              onChanged: (value) {
-                setState(() {
-                  _dragPositionMs = value;
-                });
-              },
-              onChangeEnd: (value) async {
-                try {
-                  await _controller.seekTo(
-                    Duration(milliseconds: value.round()),
-                  );
-                } on Object {
-                  _showPlaybackError();
-                }
-                if (!mounted) return;
-                setState(() {
-                  _isSeeking = false;
-                  _dragPositionMs = null;
-                });
-              },
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

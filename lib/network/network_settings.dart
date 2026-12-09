@@ -1,5 +1,7 @@
 enum NetworkMode { direct, environment, http, socks5 }
 
+enum NetworkTrafficChannel { api, media }
+
 /// Only endpoint information is persisted. Authenticated proxies are not yet
 /// supported, so credentials can never accidentally enter preferences/logs.
 class NetworkSettings {
@@ -7,14 +9,24 @@ class NetworkSettings {
     this.mode = NetworkMode.environment,
     this.host = '127.0.0.1',
     this.port = 10808,
+    this.directMedia = false,
   });
 
   final NetworkMode mode;
   final String host;
   final int port;
 
+  /// When true, image/video/Ugoira CDN downloads bypass app and environment
+  /// proxies while API/metadata requests continue using [mode].
+  final bool directMedia;
+
   bool get usesManualProxy =>
       mode == NetworkMode.http || mode == NetworkMode.socks5;
+
+  NetworkSettings effectiveFor(NetworkTrafficChannel channel) =>
+      channel == NetworkTrafficChannel.media && directMedia
+      ? const NetworkSettings(mode: NetworkMode.direct)
+      : this;
 
   String get normalizedHost {
     final value = host.trim();
@@ -84,17 +96,22 @@ class NetworkSettings {
     'mode': mode.name,
     'host': normalizedHost,
     'port': port,
+    if (directMedia) 'directMedia': true,
   };
 
   factory NetworkSettings.fromJson(Map<String, dynamic> json) {
     final mode = NetworkMode.values.where((mode) => mode.name == json['mode']);
-    if (mode.isEmpty || json['host'] is! String || json['port'] is! int) {
+    if (mode.isEmpty ||
+        json['host'] is! String ||
+        json['port'] is! int ||
+        (json.containsKey('directMedia') && json['directMedia'] is! bool)) {
       throw const FormatException('无效网络设置');
     }
     final settings = NetworkSettings(
       mode: mode.first,
       host: json['host'] as String,
       port: json['port'] as int,
+      directMedia: (json['directMedia'] as bool?) ?? false,
     );
     if (settings.validate() != null) {
       throw const FormatException('无效代理地址');
@@ -107,8 +124,9 @@ class NetworkSettings {
       other is NetworkSettings &&
       other.mode == mode &&
       other.normalizedHost == normalizedHost &&
-      other.port == port;
+      other.port == port &&
+      other.directMedia == directMedia;
 
   @override
-  int get hashCode => Object.hash(mode, normalizedHost, port);
+  int get hashCode => Object.hash(mode, normalizedHost, port, directMedia);
 }

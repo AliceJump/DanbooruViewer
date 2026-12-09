@@ -108,8 +108,8 @@ Future<VideoPlayerController> cachedVideoController(
   );
 }
 
-/// Stream a video through the configured proxy, publishing only complete files.
-/// The per-session token cancels navigation downloads without cancelling images.
+/// Stream a video through the configured media route, publishing only complete
+/// files. The per-session token cancels navigation downloads without cancelling images.
 Future<File> cacheVideoFile(
   String url, {
   required NetworkCancelToken cancelToken,
@@ -135,7 +135,11 @@ Future<File> cacheVideoFile(
     cancelToken.throwIfCancelled();
     output = await partial.open(mode: FileMode.write);
     final response = await (networkService ?? AppNetworkService.instance)
-        .stream(Uri.parse(url), cancelToken: cancelToken);
+        .stream(
+          Uri.parse(url),
+          cancelToken: cancelToken,
+          channel: NetworkTrafficChannel.media,
+        );
     if (response.statusCode != 200) {
       await response.stream.listen(null).cancel();
       throw NetworkException(
@@ -201,6 +205,8 @@ Future<void> openMediaExternally(
   CacheManager? cacheManager,
 }) async {
   if (!context.mounted || canInteract?.call() == false) return;
+  Timer? loadingNotice;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? loadingController;
   try {
     final remote = remoteMediaUri(url);
     if (remote == null) throw const FormatException('媒体地址无效。');
@@ -209,8 +215,20 @@ Future<void> openMediaExternally(
       if (!context.mounted || canInteract?.call() == false) return;
       opened = await launchUrl(remote, mode: LaunchMode.externalApplication);
     } else {
+      loadingNotice = Timer(const Duration(milliseconds: 250), () {
+        if (!context.mounted || canInteract?.call() == false) return;
+        loadingController = ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text('正在下载媒体以供外部打开…'),
+            duration: Duration(seconds: 15),
+          ),
+        );
+      });
       final file = await (cacheManager ?? AppCacheManager.instance)
           .getSingleFile(url);
+      loadingNotice.cancel();
+      loadingController?.close();
+      loadingController = null;
       if (!context.mounted || canInteract?.call() == false) return;
       if (defaultTargetPlatform == TargetPlatform.android) {
         final extension = remote.path.split('.').last.toLowerCase();
@@ -244,10 +262,15 @@ Future<void> openMediaExternally(
       throw const MediaSaveException('没有找到能够打开此文件的外部播放器。');
     }
   } catch (error) {
+    loadingNotice?.cancel();
+    loadingController?.close();
     if (!context.mounted || canInteract?.call() == false) return;
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(formatMediaSaveError(error))));
+  } finally {
+    loadingNotice?.cancel();
+    loadingController?.close();
   }
 }
 

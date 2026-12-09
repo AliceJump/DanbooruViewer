@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'booru_site.dart';
 import 'favorites_manager.dart';
 import 'network/network_settings_page.dart';
 import 'tag_blocklist.dart';
@@ -26,9 +27,14 @@ Future<void> copyCollectionBackup(
 }
 
 class AppSettingsPage extends StatelessWidget {
-  const AppSettingsPage({super.key, this.blocklist});
+  const AppSettingsPage({
+    super.key,
+    this.blocklist,
+    this.site = BooruSite.danbooru,
+  });
 
   final TagBlocklist? blocklist;
+  final BooruSite site;
 
   @override
   Widget build(BuildContext context) {
@@ -44,12 +50,12 @@ class AppSettingsPage extends StatelessWidget {
                 ListTile(
                   leading: const Icon(Icons.wifi),
                   title: const Text('网络与代理'),
-                  subtitle: const Text('连接方式、代理地址和 API / CDN 检查'),
+                  subtitle: const Text('连接方式、强制直连拉图分流与 API / CDN 检查'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.push<void>(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => const NetworkSettingsPage(),
+                      builder: (_) => NetworkSettingsPage(site: site),
                     ),
                   ),
                 ),
@@ -76,8 +82,11 @@ class AppSettingsPage extends StatelessWidget {
                 ListTile(
                   leading: const Icon(Icons.copy_all_outlined),
                   title: const Text('复制收藏备份'),
-                  subtitle: const Text('包含收藏、历史和屏蔽设置；损坏记录也会保留原文'),
-                  onTap: () => copyCollectionBackup(context),
+                  subtitle: const Text('包含双图源收藏、历史和屏蔽设置；损坏记录也会保留原文'),
+                  onTap: () => copyCollectionBackup(
+                    context,
+                    manager: FavoritesManager.forSite(site),
+                  ),
                 ),
               ],
             ),

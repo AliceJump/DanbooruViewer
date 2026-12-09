@@ -1,6 +1,8 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'booru_site.dart';
 import 'storage/reliable_preferences.dart';
 
 class FavoritesDataException implements Exception {
@@ -19,24 +21,46 @@ class LegacyFavoritesRecoveryException extends FavoritesDataException {
 }
 
 class FavoritesManager {
-  static const String _favoritesKey = 'favorite_posts';
-  static const String _favoritePostsFullKey = 'favorite_posts_full';
-  static const String _favoriteTagsKey = 'favorite_tags';
-  static const String _browsingHistoryKey = 'browsing_history_posts';
   static const int _maxBrowsingHistory = 200;
+  static const int _maxCachedCommentaries = 120;
 
-  // 单例模式
-  static final FavoritesManager _instance = FavoritesManager._internal();
-  factory FavoritesManager() => _instance;
-  FavoritesManager._internal();
+  static final FavoritesManager _danbooruInstance = FavoritesManager._internal(
+    BooruSite.danbooru,
+  );
+  static final FavoritesManager _yandereInstance = FavoritesManager._internal(
+    BooruSite.yandere,
+  );
 
-  FavoritesManager.forTesting(SharedPreferences preferences)
-    : _prefs = preferences;
+  factory FavoritesManager({BooruSite site = BooruSite.danbooru}) =>
+      site == BooruSite.yandere ? _yandereInstance : _danbooruInstance;
 
+  factory FavoritesManager.forSite(BooruSite site) =>
+      FavoritesManager(site: site);
+
+  FavoritesManager._internal(this.site);
+
+  FavoritesManager.forTesting(
+    SharedPreferences preferences, {
+    this.site = BooruSite.danbooru,
+  }) : _prefs = preferences;
+
+  final BooruSite site;
   SharedPreferences? _prefs;
   ReliablePreferences? _storage;
   Map<String, Object> _values = {};
   Future<void> _mutationTail = Future<void>.value();
+
+  // Bounded in-memory LRU for share commentaries; avoids unbounded growth in
+  // SharedPreferences while retaining session hits across page transitions.
+  final LinkedHashMap<int, String> _commentaryCache =
+      LinkedHashMap<int, String>();
+
+  String get _prefix => site == BooruSite.danbooru ? '' : '${site.id}_';
+  String get _favoritesKey => '${_prefix}favorite_posts';
+  String get _favoritePostsFullKey => '${_prefix}favorite_posts_full';
+  String get _favoriteTagsKey => '${_prefix}favorite_tags';
+  String get _favoriteTagsV2Key => '${_prefix}favorite_tags_v2';
+  String get _browsingHistoryKey => '${_prefix}browsing_history_posts';
 
   Future<T> _mutate<T>(Future<T> Function() action) {
     final result = _mutationTail.then((_) => action());
@@ -117,11 +141,16 @@ class FavoritesManager {
     // Preserve the last confirmed raw values and identify pending recovery.
     _values = await _storage!.readAll(refresh: true);
     const keys = [
-      _favoritesKey,
-      _favoritePostsFullKey,
-      _favoriteTagsKey,
-      _favoriteTagsV2Key,
-      _browsingHistoryKey,
+      'favorite_posts',
+      'favorite_posts_full',
+      'favorite_tags',
+      'favorite_tags_v2',
+      'browsing_history_posts',
+      'yandere_favorite_posts',
+      'yandere_favorite_posts_full',
+      'yandere_favorite_tags',
+      'yandere_favorite_tags_v2',
+      'yandere_browsing_history_posts',
       'tag_blocklist_v1',
     ];
     return const JsonEncoder.withIndent('  ').convert({
@@ -240,11 +269,6 @@ class FavoritesManager {
   }
 
   // ========== 标签收藏功能 ==========
-
-  /// 收藏标签的存储格式：
-  /// - 新格式：`[{"tag": "name", "category": 4}, ...]`（带分类）
-  /// - 旧格式：`["name", ...]`（纯字符串，兼容读取）
-  static const String _favoriteTagsV2Key = 'favorite_tags_v2';
 
   /// 获取所有收藏的标签（纯标签名列表）。
   Future<List<String>> getFavoriteTags() async {
@@ -392,28 +416,45 @@ class FavoritesManager {
     await _saveString(_browsingHistoryKey, jsonEncode(history));
   }
 
-  // ========== 分享简介缓存 ==========
-  // 分享时用到的艺术家简介（title + description）。
-  // 在拉图时顺带拉取并持久化，分享时直接读取缓存，不再发网络请求。
+  // ========== 分享简介缓存（有界内存 LRU，避免无限撑大 SharedPreferences） ==========
 
-  static String _commentaryKey(int postId) => 'post_commentary_$postId';
+  String _legacyCommentaryKey(int postId) =>
+      '${_prefix}post_commentary_$postId';
 
-  /// 读取缓存的简介；未缓存过返回 null。
+  /// 读取缓存的简介；优先命中会话内存 LRU，兼容读取旧版已持久化的条目。
   Future<String?> getCachedCommentary(int postId) => _mutate(() async {
+    final memoryHit = _commentaryCache.remove(postId);
+    if (memoryHit != null) {
+      _commentaryCache[postId] = memoryHit;
+      return memoryHit;
+    }
     await _ensureInitialized();
-    return _values[_commentaryKey(postId)] as String?;
+    final legacy = _values[_legacyCommentaryKey(postId)];
+    if (legacy is String) {
+      _putCommentaryInMemory(postId, legacy);
+      return legacy;
+    }
+    return null;
   });
 
-  /// 保存简介到缓存。
+  /// 保存简介到有界内存缓存，不再向 SharedPreferences 写入无淘汰的简介键。
   Future<void> setCachedCommentary(int postId, String intro) =>
       _mutate(() async {
-        await _ensureInitialized();
-        await _saveString(_commentaryKey(postId), intro);
+        _putCommentaryInMemory(postId, intro);
       });
 
-  /// 清空所有收藏（用于测试或重置）
+  void _putCommentaryInMemory(int postId, String intro) {
+    _commentaryCache.remove(postId);
+    _commentaryCache[postId] = intro;
+    while (_commentaryCache.length > _maxCachedCommentaries) {
+      _commentaryCache.remove(_commentaryCache.keys.first);
+    }
+  }
+
+  /// 清空当前图源下的所有收藏（用于测试或重置）
   Future<void> clearAllFavorites() {
     return _mutate(() async {
+      _commentaryCache.clear();
       await _ensureInitialized();
       await _removePreference(_favoritesKey);
       await _removePreference(_favoritePostsFullKey);

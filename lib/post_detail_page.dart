@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import 'booru_site.dart';
 import 'completion_normalization.dart';
 import 'completion_service.dart';
 import 'favorites_manager.dart';
@@ -53,6 +54,7 @@ class PostDetailPage extends StatefulWidget {
   final VideoPlayerController Function(Uri)? videoControllerFactory;
   final TagBlocklist? blocklist;
   final FavoritesManager? favoritesManager;
+  final BooruSite site;
 
   const PostDetailPage({
     super.key,
@@ -65,6 +67,7 @@ class PostDetailPage extends StatefulWidget {
     this.videoControllerFactory,
     this.blocklist,
     this.favoritesManager,
+    this.site = BooruSite.danbooru,
   });
 
   @override
@@ -79,6 +82,7 @@ Future<Object?> openPostDetailPage({
   Map<String, int> completionCategoryByValue = const {},
   CompletionService? completionService,
   TagBlocklist? blocklist,
+  BooruSite site = BooruSite.danbooru,
 }) {
   final store = blocklist ?? TagBlocklistScope.of(context);
   if (initialIndex >= 0 && initialIndex < posts.length) {
@@ -101,6 +105,7 @@ Future<Object?> openPostDetailPage({
         completionCategoryByValue: completionCategoryByValue,
         completionService: completionService,
         blocklist: store,
+        site: site,
       ),
     ),
   );
@@ -125,7 +130,7 @@ class _PostDetailPageState extends State<PostDetailPage>
   final Set<String> _requestedMetadata = {};
 
   FavoritesManager get _favoritesManager =>
-      widget.favoritesManager ?? FavoritesManager();
+      widget.favoritesManager ?? FavoritesManager.forSite(widget.site);
   Post? get _currentPost => _posts.elementAtOrNull(_currentIndex);
   bool _isFavorite = false;
   bool _favoriteWritePending = false;
@@ -293,6 +298,61 @@ class _PostDetailPageState extends State<PostDetailPage>
       }
     }
     return null;
+  }
+
+  ({
+    String? artist,
+    String? copyright,
+    String? character,
+    String? general,
+    String? meta,
+  })
+  _resolvedTagSections(Post post) {
+    final hasExplicitCategories = [
+      post.tagStringArtist,
+      post.tagStringCopyright,
+      post.tagStringCharacter,
+      post.tagStringGeneral,
+      post.tagStringMeta,
+    ].any((value) => value != null && value.trim().isNotEmpty);
+    if (hasExplicitCategories || post.tagString.trim().isEmpty) {
+      return (
+        artist: post.tagStringArtist,
+        copyright: post.tagStringCopyright,
+        character: post.tagStringCharacter,
+        general: post.tagStringGeneral,
+        meta: post.tagStringMeta,
+      );
+    }
+    final artist = <String>[];
+    final copyright = <String>[];
+    final character = <String>[];
+    final general = <String>[];
+    final meta = <String>[];
+    for (final tag in post.tagString.trim().split(RegExp(r'\s+'))) {
+      if (tag.isEmpty) continue;
+      switch (_categoryForTag(tag)) {
+        case 1:
+          artist.add(tag);
+        case 3:
+          copyright.add(tag);
+        case 4:
+          character.add(tag);
+        case 5 || 6:
+          meta.add(tag);
+        default:
+          general.add(tag);
+      }
+    }
+    String? joinOrNull(List<String> items) =>
+        items.isEmpty ? null : items.join(' ');
+    return (
+      artist: joinOrNull(artist),
+      copyright: joinOrNull(copyright),
+      character: joinOrNull(character),
+      general: joinOrNull(general),
+      meta: joinOrNull(meta),
+    );
   }
 
   Future<void> _checkFavoriteStatus() async {
@@ -602,7 +662,7 @@ class _PostDetailPageState extends State<PostDetailPage>
       final box = context.findRenderObject() as RenderBox?;
       await Share.share(
         text,
-        subject: 'Danbooru Post #${post.id}',
+        subject: '${widget.site.displayName} Post #${post.id}',
         sharePositionOrigin: box == null
             ? null
             : box.localToGlobal(Offset.zero) & box.size,
@@ -619,6 +679,9 @@ class _PostDetailPageState extends State<PostDetailPage>
   }
 
   Future<String?> _postIntro(Post post) {
+    if (!widget.site.supportsArtistCommentary) {
+      return Future.value(_fallbackPostIntro(post));
+    }
     final cached = _commentaryByPostId[post.id];
     if (cached != null) return Future.value(cached.isEmpty ? null : cached);
     final pending = _commentaryRequests[post.id];
@@ -657,7 +720,8 @@ class _PostDetailPageState extends State<PostDetailPage>
   }
 
   Future<void> _prefetchCommentary(Post post) async {
-    if (_commentaryByPostId.containsKey(post.id) ||
+    if (!widget.site.supportsArtistCommentary ||
+        _commentaryByPostId.containsKey(post.id) ||
         _commentaryRequests.length >= 2) {
       return;
     }
@@ -717,13 +781,13 @@ class _PostDetailPageState extends State<PostDetailPage>
   }
 
   String? _fallbackPostIntro(Post post) {
+    final sections = _resolvedTagSections(post);
     final lines = [
-      if (post.tagStringArtist?.trim().isNotEmpty == true)
-        '作者: ${post.tagStringArtist}',
-      if (post.tagStringCopyright?.trim().isNotEmpty == true)
-        '版权: ${post.tagStringCopyright}',
-      if (post.tagStringCharacter?.trim().isNotEmpty == true)
-        '角色: ${post.tagStringCharacter}',
+      if (sections.artist?.trim().isNotEmpty == true) '作者: ${sections.artist}',
+      if (sections.copyright?.trim().isNotEmpty == true)
+        '版权: ${sections.copyright}',
+      if (sections.character?.trim().isNotEmpty == true)
+        '角色: ${sections.character}',
       if (post.rating.trim().isNotEmpty) 'Rating: ${post.rating}',
     ];
     if (lines.isEmpty) return null;
@@ -807,6 +871,9 @@ class _PostDetailPageState extends State<PostDetailPage>
 
   void _showTagMenu(BuildContext context, String tag) {
     _video.pause();
+    final isFavFuture = _favoritesManager
+        .isTagFavorite(tag)
+        .catchError((_) => false);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -843,12 +910,20 @@ class _PostDetailPageState extends State<PostDetailPage>
                     _copyTag(tag);
                   },
                 ),
-                ListTile(
-                  leading: const Icon(Icons.favorite_border),
-                  title: const Text('收藏标签'),
-                  onTap: () {
-                    Navigator.pop(menuContext);
-                    _toggleFavoriteTag(tag);
+                FutureBuilder<bool>(
+                  future: isFavFuture,
+                  builder: (context, snapshot) {
+                    final isFav = snapshot.data == true;
+                    return ListTile(
+                      leading: Icon(
+                        isFav ? Icons.favorite : Icons.favorite_border,
+                      ),
+                      title: Text(isFav ? '取消收藏标签' : '收藏标签'),
+                      onTap: () {
+                        Navigator.pop(menuContext);
+                        _toggleFavoriteTag(tag);
+                      },
+                    );
                   },
                 ),
                 ListTile(
@@ -905,9 +980,7 @@ class _PostDetailPageState extends State<PostDetailPage>
     return remoteMediaUri(uri.hasScheme ? value : 'https://$value');
   }
 
-  String _postUrl(Post post) {
-    return 'https://danbooru.donmai.us/posts/${post.id}';
-  }
+  String _postUrl(Post post) => widget.site.postWebUrl(post.id);
 
   String? _sourceUrl(Post post) {
     final source = post.source?.trim();
@@ -1101,6 +1174,7 @@ class _PostDetailPageState extends State<PostDetailPage>
                   child: media,
                 );
               }
+              if (video) return media;
               return GestureDetector(
                 onTap: source == null ? null : () => _openFullScreen(post.id),
                 child: media,
@@ -1141,6 +1215,7 @@ class _PostDetailPageState extends State<PostDetailPage>
   }
 
   Widget _buildInfoPanel(Post post) {
+    final sections = _resolvedTagSections(post);
     return ListView(
       padding: const EdgeInsets.only(top: 16, bottom: 24),
       children: [
@@ -1153,10 +1228,11 @@ class _PostDetailPageState extends State<PostDetailPage>
           child: Text('作品信息', style: Theme.of(context).textTheme.titleMedium),
         ),
         _buildLinkButtons(post),
-        _buildTagSection('作者', post.tagStringArtist, context),
-        _buildTagSection('版权', post.tagStringCopyright, context),
-        _buildTagSection('角色', post.tagStringCharacter, context),
-        _buildTagSection('普通', post.tagStringGeneral, context),
+        _buildTagSection('作者', sections.artist, context),
+        _buildTagSection('版权', sections.copyright, context),
+        _buildTagSection('角色', sections.character, context),
+        _buildTagSection('普通', sections.general, context),
+        _buildTagSection('元数据', sections.meta, context),
       ],
     );
   }

@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 
 import 'app_theme.dart';
 import 'app_settings_page.dart';
+import 'booru_site.dart';
 import 'post.dart';
 import 'post_filter.dart';
 import 'completion_normalization.dart';
@@ -22,6 +23,7 @@ import 'network/app_network_service.dart';
 import 'tag_blocklist.dart';
 import 'tag_blocklist_page.dart';
 
+export 'booru_site.dart';
 export 'completion_models.dart' show SearchCompletionSuggestion;
 export 'post.dart';
 
@@ -92,11 +94,13 @@ class MyHomePage extends StatefulWidget {
     this.fetchPosts,
     this.completionService,
     this.saveMedia,
+    this.initialSite = BooruSite.danbooru,
   });
 
   final String title;
   final Future<http.Response> Function(Uri)? fetchPosts;
   final MediaSaver? saveMedia;
+  final BooruSite initialSite;
 
   /// This page owns and disposes the supplied service, including test services.
   /// Child routes share it without taking ownership.
@@ -124,6 +128,7 @@ class _MyHomePageState extends State<MyHomePage> {
   double _chromeScrollTravel = 0;
   ScrollDirection _chromeScrollDirection = ScrollDirection.idle;
   String _activeQuerySummary = '全部作品';
+  late BooruSite _activeSite;
   List<Post> _posts = [];
   List<Post> _visiblePosts = [];
   TagBlocklist _blocklist = TagBlocklist.instance;
@@ -148,6 +153,7 @@ class _MyHomePageState extends State<MyHomePage> {
   int _requestGeneration = 0;
   bool _hasMorePosts = true;
   String _activeQueryTags = '';
+  Set<String>? _activeClientRatings;
   String? _postsError;
   bool _failedLoadMore = false;
   NetworkCancelToken? _postsCancelToken;
@@ -157,16 +163,13 @@ class _MyHomePageState extends State<MyHomePage> {
   bool _isMultiSelectMode = false;
   final Set<int> _selectedItems = {};
 
-  Map<String, bool> ratingOptions = {
-    "全年龄 (R-0)": false,
-    "轻度提示 (R-12)": false,
-    "青少年警告 (R-15)": false,
-    "成人限制 (R-18)": false,
-  };
+  late Map<String, bool> ratingOptions;
 
   @override
   void initState() {
     super.initState();
+    _activeSite = widget.initialSite;
+    ratingOptions = _activeSite.createDefaultRatingOptions();
     _completionService = widget.completionService ?? IndexedCompletionService();
     AppNetworkService.instance.addListener(_networkSettingsChanged);
     _searchController.addListener(_refreshCompletionSuggestions);
@@ -175,6 +178,24 @@ class _MyHomePageState extends State<MyHomePage> {
     // 启动时加载一次空搜索
     _fetchPosts();
     _loadCompletionSuggestions();
+  }
+
+  String get _effectiveAppBarTitle =>
+      widget.title == BooruSite.danbooru.appTitle
+      ? _activeSite.appTitle
+      : widget.title;
+
+  void _switchSite(BooruSite site) {
+    if (site == _activeSite) return;
+    _cancelCompletionQuery();
+    setState(() {
+      _activeSite = site;
+      ratingOptions = site.createDefaultRatingOptions();
+      _activeClientRatings = null;
+      _showSuggestions = false;
+      _isQueryPending = false;
+    });
+    _fetchPosts();
   }
 
   @override
@@ -191,10 +212,23 @@ class _MyHomePageState extends State<MyHomePage> {
     _refreshVisiblePosts();
   }
 
+  bool _matchesActivePostFilters(Post post) {
+    if (_blocklist.hides(postTagsForBlocking(post))) return false;
+    final clientRatings = _activeClientRatings;
+    if (clientRatings != null &&
+        clientRatings.isNotEmpty &&
+        !clientRatings.contains(post.rating.trim().toLowerCase())) {
+      return false;
+    }
+    return true;
+  }
+
+  bool get _hasClientPostFilter =>
+      _blocklist.isFiltering ||
+      (_activeClientRatings != null && _activeClientRatings!.isNotEmpty);
+
   void _refreshVisiblePosts() {
-    _visiblePosts = _posts
-        .where((post) => !_blocklist.hides(postTagsForBlocking(post)))
-        .toList();
+    _visiblePosts = _posts.where(_matchesActivePostFilters).toList();
     final visibleIds = _visiblePosts.map((post) => post.id).toSet();
     final hadSelection = _selectedItems.isNotEmpty;
     _selectedItems.removeWhere((id) => !visibleIds.contains(id));
@@ -424,7 +458,23 @@ class _MyHomePageState extends State<MyHomePage> {
 
   Future<void> _runCompletionSearch(String query, int generation) async {
     try {
-      final matches = await _completionService.search(query, limit: 10);
+      var matches = await _completionService.search(query, limit: 10);
+      if (_activeSite == BooruSite.yandere &&
+          widget.completionService == null &&
+          matches.length < 10 &&
+          RegExp(r'^[a-z0-9_:-]+$').hasMatch(query)) {
+        final remote = await _fetchYandereRemoteTags(query);
+        if (remote.isNotEmpty) {
+          final seen = matches
+              .map((item) => normalizeCompletionKey(item.insertValue))
+              .toSet();
+          matches = [
+            ...matches,
+            for (final item in remote)
+              if (seen.add(normalizeCompletionKey(item.insertValue))) item,
+          ].take(10).toList();
+        }
+      }
       if (!mounted ||
           generation != _completionGeneration ||
           !_searchFocusNode.hasFocus) {
@@ -445,6 +495,39 @@ class _MyHomePageState extends State<MyHomePage> {
         _isQueryPending = false;
         _completionQueryError = '标签建议暂不可用，仍可直接搜索';
       });
+    }
+  }
+
+  Future<List<SearchCompletionSuggestion>> _fetchYandereRemoteTags(
+    String query,
+  ) async {
+    try {
+      final uri = Uri.https('yande.re', '/tag.json', {
+        'name': '$query*',
+        'order': 'count',
+        'limit': '10',
+      });
+      final response = await AppNetworkService.instance.get(
+        uri,
+        timeout: const Duration(seconds: 4),
+        retry: false,
+      );
+      if (response.statusCode != 200) return const [];
+      final decoded = json.decode(response.body);
+      if (decoded is! List) return const [];
+      return [
+        for (final entry in decoded)
+          if (entry is Map && entry['name'] is String)
+            SearchCompletionSuggestion(
+              value: entry['name'] as String,
+              insertValue: entry['name'] as String,
+              source: 'yande.re',
+              score: (entry['count'] as num?)?.toInt() ?? 0,
+              category: (entry['type'] as num?)?.toInt(),
+            ),
+      ];
+    } catch (_) {
+      return const [];
     }
   }
 
@@ -480,15 +563,45 @@ class _MyHomePageState extends State<MyHomePage> {
       final metadata = await _completionService.lookup([chip.queryValue]);
       if (!mounted) return;
       _rememberCompletionMetadata(metadata);
+      final normalized = normalizeCompletionKey(chip.queryValue);
       final index = _searchChips.indexWhere((item) => identical(item, chip));
-      final label = metadata[normalizeCompletionKey(chip.queryValue)]?.label;
-      if (index < 0 || label == null || label == chip.label) return;
-      setState(() {
-        _searchChips[index] = SearchChip(
-          label: label,
-          queryValue: chip.queryValue,
+      final label = metadata[normalized]?.label;
+      if (index >= 0 && label != null && label != chip.label) {
+        setState(() {
+          _searchChips[index] = SearchChip(
+            label: label,
+            queryValue: chip.queryValue,
+          );
+        });
+        return;
+      }
+      // If the user submitted a localized non-ASCII alias directly via Enter
+      // before suggestions loaded, resolve it to its canonical Booru tag.
+      if (metadata.isEmpty &&
+          chip.queryValue.codeUnits.any((unit) => unit > 0x7f)) {
+        final candidates = await _completionService.search(
+          chip.queryValue,
+          limit: 5,
         );
-      });
+        if (!mounted) return;
+        final exact = candidates
+            .where((item) => normalizeCompletionKey(item.value) == normalized)
+            .firstOrNull;
+        final currentIndex = _searchChips.indexWhere(
+          (item) => identical(item, chip),
+        );
+        if (exact != null &&
+            currentIndex >= 0 &&
+            exact.insertValue != chip.queryValue) {
+          setState(() {
+            _searchChips[currentIndex] = SearchChip(
+              label: exact.value,
+              queryValue: exact.insertValue,
+            );
+          });
+          _fetchPosts();
+        }
+      }
     } catch (e) {
       debugPrint('Failed to resolve search tag label: $e');
     }
@@ -543,21 +656,48 @@ class _MyHomePageState extends State<MyHomePage> {
     unawaited(_resolveChipLabel(chip));
   }
 
-  /// 回车时把输入框中的文本当作一个整体标签加入搜索。
-  ///
-  /// 空格不做特殊处理：整行（去除首尾空白后）作为一个标签 chip，
-  /// 不按空格拆分。若命中补全数据则 chip 显示中文名，查询词仍用原文。
+  /// Commits space-separated tokens from the input box as discrete tag chips
+  /// and resolves exact alias matches immediately when available.
   void _submitSearchText(String text) {
     _cancelCompletionQuery();
-    final tag = text.trim();
-    if (tag.isEmpty) {
+    final tokens = text
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((token) => token.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) {
       _fetchPosts();
       return;
     }
-    _addSearchChip(
-      _completionDisplayByInsertValue[normalizeCompletionKey(tag)] ?? tag,
-      tag,
-    );
+    final addedChips = <SearchChip>[];
+    final knownSuggestions = [..._visibleSuggestions, ..._bootstrapSuggestions];
+    setState(() {
+      for (final token in tokens) {
+        final key = normalizeCompletionKey(token);
+        final exact = knownSuggestions
+            .where(
+              (item) =>
+                  normalizeCompletionKey(item.value) == key ||
+                  normalizeCompletionKey(item.insertValue) == key,
+            )
+            .firstOrNull;
+        final chip = exact != null
+            ? SearchChip(label: exact.value, queryValue: exact.insertValue)
+            : SearchChip(
+                label: _completionDisplayByInsertValue[key] ?? token,
+                queryValue: token,
+              );
+        _upsertSearchChip(chip);
+        if (exact == null) addedChips.add(chip);
+      }
+      _setSearchInput('');
+      _showSuggestions = false;
+      _isQueryPending = false;
+    });
+    _fetchPosts();
+    for (final chip in addedChips) {
+      unawaited(_resolveChipLabel(chip));
+    }
   }
 
   void _upsertSearchChip(SearchChip chip) {
@@ -674,37 +814,8 @@ class _MyHomePageState extends State<MyHomePage> {
     return postsById.values.toList();
   }
 
-  List<String> getSelectedRatings() {
-    List<String> selected = [];
-    ratingOptions.forEach((key, value) {
-      if (value) {
-        switch (key) {
-          case "全年龄 (R-0)":
-            selected.add('g');
-            break;
-          case "轻度提示 (R-12)":
-            selected.add('s');
-            break;
-          case "青少年警告 (R-15)":
-            selected.add('q');
-            break;
-          case "成人限制 (R-18)":
-            selected.add('e');
-            break;
-        }
-      }
-    });
-    return selected;
-  }
-
-  String _queryTags() {
-    final ratings = getSelectedRatings();
-    return [
-      ..._searchChips.map((chip) => chip.queryValue),
-      ..._searchController.text.split(' ').where((tag) => tag.isNotEmpty),
-      if (ratings.isNotEmpty) 'rating:${ratings.join(',')}',
-    ].join(' ');
-  }
+  List<String> getSelectedRatings() =>
+      _activeSite.selectedRatingCodes(ratingOptions);
 
   Future<void> _fetchPosts({
     bool isLoadMore = false,
@@ -721,14 +832,18 @@ class _MyHomePageState extends State<MyHomePage> {
         : ++_requestGeneration;
     var requestPage = isLoadMore ? _page + 1 : 1;
     var appendResults = isLoadMore;
-    // Pagination and refresh belong to the visible gallery, even while a new
-    // query is being edited in the input field.
+    final site = _activeSite;
+    // Pagination and refresh belong to the visible gallery; unsubmitted text in
+    // the search editor never leaks into chip/filter queries.
     if (!isLoadMore && !isRefresh) {
-      _activeQueryTags = _queryTags();
+      final plan = site.buildQueryPlan(
+        tags: _searchChips.map((chip) => chip.queryValue).toList(),
+        ratings: getSelectedRatings(),
+      );
+      _activeQueryTags = plan.serverTags;
+      _activeClientRatings = plan.clientRatings;
       final summary = [
         ..._searchChips.map((chip) => chip.label),
-        if (_searchController.text.trim().isNotEmpty)
-          _searchController.text.trim(),
         ...ratingOptions.entries
             .where((entry) => entry.value)
             .map((entry) => entry.key),
@@ -760,13 +875,13 @@ class _MyHomePageState extends State<MyHomePage> {
     try {
       // A filtered page is still a real server page. Look ahead at most three
       // pages per action, then offer an explicit continuation instead of an
-      // unbounded request loop when every result matches the local blocklist.
+      // unbounded request loop when every result matches local filters.
       for (var fetchedPages = 0; fetchedPages < 3; fetchedPages++) {
-        final uri = Uri.https('danbooru.donmai.us', '/posts.json', {
-          'tags': requestTags,
-          'limit': '100',
-          'page': '$requestPage',
-        });
+        final uri = site.buildPostsUri(
+          tags: requestTags,
+          page: requestPage,
+          limit: 100,
+        );
         final response = widget.fetchPosts == null
             ? await AppNetworkService.instance.get(
                 uri,
@@ -779,13 +894,14 @@ class _MyHomePageState extends State<MyHomePage> {
         if (response.statusCode != 200) {
           _recordPostsError(switch (response.statusCode) {
             401 || 403 => '服务器拒绝访问（HTTP ${response.statusCode}），请检查站点权限或访问限制。',
+            422 =>
+              '${site.displayName} 匿名搜索超出标签组合上限（HTTP 422，Danbooru 最多同时组合 2 个标签），请删减标签或切换至 Yande.re。',
             429 => '请求过于频繁（HTTP 429），请稍后再试。',
             _ => '请求失败（HTTP ${response.statusCode}），请稍后重试。',
           }, isLoadMore: appendResults);
           return;
         }
-        final List<dynamic> postsJson = json.decode(response.body);
-        final newPosts = postsJson.map((json) => Post.fromJson(json)).toList();
+        final newPosts = site.parsePosts(response.body);
         var addedVisible = false;
         setState(() {
           if (!appendResults) _posts = [];
@@ -794,14 +910,12 @@ class _MyHomePageState extends State<MyHomePage> {
               .where((post) => knownIds.add(post.id))
               .toList();
           _posts.addAll(added);
-          addedVisible = added.any(
-            (post) => !_blocklist.hides(postTagsForBlocking(post)),
-          );
+          addedVisible = added.any(_matchesActivePostFilters);
           _page = requestPage;
           _hasMorePosts = newPosts.isNotEmpty;
           _refreshVisiblePosts();
         });
-        if (!_hasMorePosts || !_blocklist.isFiltering || addedVisible) break;
+        if (!_hasMorePosts || !_hasClientPostFilter || addedVisible) break;
         appendResults = true;
         requestPage++;
       }
@@ -843,6 +957,7 @@ class _MyHomePageState extends State<MyHomePage> {
       _setSearchInput('');
       _searchChips.clear();
       ratingOptions.updateAll((key, value) => false);
+      _activeClientRatings = null;
       _showSuggestions = false;
       _isQueryPending = false;
     });
@@ -867,16 +982,26 @@ class _MyHomePageState extends State<MyHomePage> {
     if (_isMultiSelectMode || !_visiblePosts.any((post) => post.id == postId)) {
       return;
     }
-    final rawIndex = _posts.indexWhere((post) => post.id == postId);
+    final candidatePosts = _activeClientRatings == null
+        ? _posts
+        : _posts
+              .where(
+                (post) => _activeClientRatings!.contains(
+                  post.rating.trim().toLowerCase(),
+                ),
+              )
+              .toList();
+    final rawIndex = candidatePosts.indexWhere((post) => post.id == postId);
     if (rawIndex < 0) return;
     final result = await openPostDetailPage(
       context: context,
-      posts: _posts,
+      posts: candidatePosts,
       initialIndex: rawIndex,
       blocklist: _blocklist,
       completionDisplayByValue: _completionDisplayByInsertValue,
       completionCategoryByValue: _completionCategoryByInsertValue,
       completionService: _completionService,
+      site: _activeSite,
     );
 
     _handleSearchResult(result);
@@ -884,15 +1009,16 @@ class _MyHomePageState extends State<MyHomePage> {
 
   AppBar _buildDefaultAppBar({required bool narrow}) {
     final hiddenCount = _posts.length - _visiblePosts.length;
+    final titleText = _effectiveAppBarTitle;
     final summary =
         '${_visiblePosts.length} 张 · $_activeQuerySummary'
-        '${hiddenCount > 0 ? ' · 已屏蔽 $hiddenCount 张' : ''}';
+        '${hiddenCount > 0 && _blocklist.isFiltering ? ' · 已屏蔽 $hiddenCount 张' : ''}';
     return AppBar(
       title: narrow
           ? Tooltip(
-              message: _mobileChromeCollapsed ? summary : widget.title,
+              message: _mobileChromeCollapsed ? summary : titleText,
               child: Text(
-                _mobileChromeCollapsed ? summary : widget.title,
+                _mobileChromeCollapsed ? summary : titleText,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: _mobileChromeCollapsed
@@ -919,7 +1045,7 @@ class _MyHomePageState extends State<MyHomePage> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    widget.title,
+                    titleText,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -934,7 +1060,8 @@ class _MyHomePageState extends State<MyHomePage> {
           onPressed: () => Navigator.push<void>(
             context,
             MaterialPageRoute(
-              builder: (_) => AppSettingsPage(blocklist: _blocklist),
+              builder: (_) =>
+                  AppSettingsPage(blocklist: _blocklist, site: _activeSite),
             ),
           ),
         ),
@@ -949,6 +1076,7 @@ class _MyHomePageState extends State<MyHomePage> {
                   completionDisplayByValue: _completionDisplayByInsertValue,
                   completionCategoryByValue: _completionCategoryByInsertValue,
                   completionService: _completionService,
+                  site: _activeSite,
                 ),
               ),
             );
@@ -1111,6 +1239,25 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
+  Widget _buildSiteSelector() {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final site in BooruSite.values)
+          ChoiceChip(
+            key: ValueKey('site_${site.id}'),
+            showCheckmark: false,
+            label: Text(site.displayName),
+            selected: _activeSite == site,
+            onSelected: (selected) {
+              if (selected) _switchSite(site);
+            },
+          ),
+      ],
+    );
+  }
+
   Widget _buildSearchPanel({required bool expanded}) {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1118,6 +1265,7 @@ class _MyHomePageState extends State<MyHomePage> {
           controller: _searchController,
           focusNode: _searchFocusNode,
           expanded: expanded,
+          siteSelector: _buildSiteSelector(),
           hasQuery:
               _searchChips.isNotEmpty ||
               _searchController.text.isNotEmpty ||
@@ -1209,11 +1357,28 @@ class _MyHomePageState extends State<MyHomePage> {
               : null,
         );
       }
+      if (_posts.isNotEmpty && _activeClientRatings != null) {
+        return GalleryEmptyState(
+          icon: Icons.filter_alt_off_outlined,
+          title: '当前页没有匹配分级的结果',
+          subtitle: _hasMorePosts
+              ? '因 Danbooru 匿名双标签限制，分级已在本地过滤（已检查 ${_posts.length} 项），可继续向后加载。'
+              : '已检查全部 ${_posts.length} 项结果，均不匹配当前所选分级。',
+          action: _hasMorePosts
+              ? FilledButton.icon(
+                  key: const ValueKey('continue_filtered_pages'),
+                  onPressed: () => _fetchPosts(isLoadMore: true),
+                  icon: const Icon(Icons.expand_more),
+                  label: const Text('继续加载'),
+                )
+              : null,
+        );
+      }
       return GalleryEmptyState(
         icon: Icons.image_search_outlined,
         title: '暂无结果',
         subtitle: '试试其他标签或筛选条件',
-        action: _activeQueryTags.isNotEmpty
+        action: _activeQueryTags.isNotEmpty || _activeClientRatings != null
             ? OutlinedButton(onPressed: _clearSearch, child: const Text('清空筛选'))
             : null,
       );
@@ -1259,6 +1424,9 @@ class _MyHomePageState extends State<MyHomePage> {
   }
 
   Widget _buildGalleryPane({bool narrow = false}) {
+    final blockedCount = _posts
+        .where((post) => _blocklist.hides(postTagsForBlocking(post)))
+        .length;
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxHeight < 240;
@@ -1307,7 +1475,7 @@ class _MyHomePageState extends State<MyHomePage> {
                               ),
                             TagBlocklistStatus(
                               blocklist: _blocklist,
-                              hiddenCount: _posts.length - _visiblePosts.length,
+                              hiddenCount: blockedCount,
                             ),
                           ],
                         ),
