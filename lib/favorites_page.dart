@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'app_settings_page.dart';
+import 'booru_site.dart';
 import 'completion_normalization.dart';
 import 'completion_service.dart';
 import 'favorites_manager.dart';
@@ -35,6 +35,7 @@ class FavoritesPage extends StatefulWidget {
   final FavoritesManager? manager;
   final TagBlocklist? blocklist;
   final AppNetworkService? networkService;
+  final BooruSite site;
 
   const FavoritesPage({
     super.key,
@@ -44,6 +45,7 @@ class FavoritesPage extends StatefulWidget {
     this.manager,
     this.blocklist,
     this.networkService,
+    this.site = BooruSite.danbooru,
   });
 
   @override
@@ -53,6 +55,7 @@ class FavoritesPage extends StatefulWidget {
 class _FavoritesPageState extends State<FavoritesPage>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  late BooruSite _activeSite;
   late FavoritesManager _favoritesManager;
   late AppNetworkService _networkService;
   TagBlocklist? _blocklist;
@@ -110,7 +113,8 @@ class _FavoritesPageState extends State<FavoritesPage>
   @override
   void initState() {
     super.initState();
-    _favoritesManager = widget.manager ?? FavoritesManager();
+    _activeSite = widget.manager?.site ?? widget.site;
+    _favoritesManager = widget.manager ?? FavoritesManager.forSite(_activeSite);
     _networkService = widget.networkService ?? AppNetworkService.instance;
     _networkService.addListener(_networkSettingsChanged);
     _tabController = TabController(length: 3, vsync: this);
@@ -143,8 +147,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     _blocklist?.removeListener(_blocklistChanged);
     _blocklist = store;
     store.addListener(_blocklistChanged);
-    // Startup owns initialization. Standalone routes can use an already-loaded
-    // injected store without starting a second preferences read here.
   }
 
   void _blocklistChanged() {
@@ -161,10 +163,31 @@ class _FavoritesPageState extends State<FavoritesPage>
       _networkService.addListener(_networkSettingsChanged);
       unawaited(_loadTagPreviews(force: true));
     }
-    if (oldWidget.manager != widget.manager) {
-      _favoritesManager = widget.manager ?? FavoritesManager();
+    if (oldWidget.manager != widget.manager || oldWidget.site != widget.site) {
+      _activeSite = widget.manager?.site ?? widget.site;
+      _favoritesManager =
+          widget.manager ?? FavoritesManager.forSite(_activeSite);
       unawaited(_loadData());
     }
+  }
+
+  void _switchSite(BooruSite site) {
+    if (widget.manager != null || site == _activeSite) return;
+    _previewCancelToken?.cancel();
+    setState(() {
+      _activeSite = site;
+      _favoritesManager = FavoritesManager.forSite(site);
+      _tagPreviewPosts.clear();
+      _tagPreviewLoading.clear();
+      _tagPreviewFailed.clear();
+      _favFilterChips.clear();
+      _histFilterChips.clear();
+      _selectedTagCategory = null;
+    });
+    _favFilterController.clear();
+    _histFilterController.clear();
+    _tagFilterController.clear();
+    unawaited(_loadData());
   }
 
   @override
@@ -375,6 +398,7 @@ class _FavoritesPageState extends State<FavoritesPage>
     final cancelToken = NetworkCancelToken();
     _previewCancelToken = cancelToken;
     final generation = ++_previewGeneration;
+    final site = _activeSite;
     final tags = _favoriteTags.where((tag) {
       return force ||
           !_tagPreviewPosts.containsKey(tag) ||
@@ -394,11 +418,7 @@ class _FavoritesPageState extends State<FavoritesPage>
           _tagPreviewFailed.remove(tag);
         });
         try {
-          final uri = Uri.https('danbooru.donmai.us', '/posts.json', {
-            'tags': tag,
-            'limit': '8',
-            'page': '1',
-          });
+          final uri = site.buildTagPreviewUri(tag, limit: 8);
           final response = await _networkService.get(
             uri,
             cancelToken: cancelToken,
@@ -406,8 +426,7 @@ class _FavoritesPageState extends State<FavoritesPage>
           );
           if (!mounted || generation != _previewGeneration) return;
           if (response.statusCode == 200) {
-            final List<dynamic> postsJson = json.decode(response.body);
-            final posts = postsJson.map((json) => Post.fromJson(json)).toList();
+            final posts = site.parsePosts(response.body);
             setState(() => _tagPreviewPosts[tag] = posts);
           } else {
             setState(() => _tagPreviewFailed.add(tag));
@@ -605,6 +624,7 @@ class _FavoritesPageState extends State<FavoritesPage>
       completionCategoryByValue: widget.completionCategoryByValue,
       completionService: widget.completionService,
       blocklist: _rules,
+      site: _activeSite,
     );
     if (!mounted) return;
     if (result != null) {
@@ -628,6 +648,7 @@ class _FavoritesPageState extends State<FavoritesPage>
       completionCategoryByValue: widget.completionCategoryByValue,
       completionService: widget.completionService,
       blocklist: _rules,
+      site: _activeSite,
     );
     if (!mounted) return;
     if (result != null) {
@@ -695,6 +716,22 @@ class _FavoritesPageState extends State<FavoritesPage>
           ],
         ),
         actions: [
+          if (widget.manager == null)
+            PopupMenuButton<BooruSite>(
+              key: const ValueKey('favorites_site_selector'),
+              tooltip: '切换收藏图源',
+              initialValue: _activeSite,
+              onSelected: _switchSite,
+              icon: const Icon(Icons.public),
+              itemBuilder: (context) => [
+                for (final site in BooruSite.values)
+                  CheckedPopupMenuItem<BooruSite>(
+                    value: site,
+                    checked: site == _activeSite,
+                    child: Text(site.displayName),
+                  ),
+              ],
+            ),
           IconButton(
             icon: const Icon(Icons.copy_all_outlined),
             onPressed: () =>

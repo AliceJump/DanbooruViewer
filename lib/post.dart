@@ -52,6 +52,25 @@ class Post {
     );
   }
 
+  /// Parses a Moebooru (`yande.re/post.json`) post record into the shared model.
+  factory Post.fromYandereJson(Map<String, dynamic> json) {
+    final fileUrl = json['file_url'] as String?;
+    final sampleUrl =
+        (json['sample_url'] as String?) ?? (json['jpeg_url'] as String?);
+    final previewUrl = json['preview_url'] as String?;
+    return Post(
+      id: json['id'] as int,
+      rating: json['rating'] as String? ?? '',
+      tagString: json['tags'] as String? ?? '',
+      fileUrl: fileUrl ?? sampleUrl,
+      largeFileUrl: sampleUrl ?? fileUrl,
+      previewFileUrl: previewUrl ?? sampleUrl,
+      source: json['source'] as String?,
+      imageWidth: (json['width'] as num?)?.toInt(),
+      imageHeight: (json['height'] as num?)?.toInt(),
+    );
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'id': id,

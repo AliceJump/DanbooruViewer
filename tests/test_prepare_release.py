@@ -24,6 +24,7 @@ from prepare_release import (  # noqa: E402
 
 COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
+STATS_COMMIT = "d" * 40
 TAG_OBJECT = "c" * 40
 TAG = "v1.0.67"
 
@@ -34,6 +35,7 @@ class FakeGitHub:
             "status": "identical",
             "merge_base_commit": {"sha": COMMIT},
         }
+        self.comparisons = {}
         self.runs = [
             {
                 "id": 123,
@@ -46,6 +48,7 @@ class FakeGitHub:
                 "html_url": "https://github.com/example/viewer/actions/runs/123",
             }
         ]
+        self.commits = {}
         self.ref = None
         self.release_pages = {1: []}
         self.tag_objects = {}
@@ -53,10 +56,23 @@ class FakeGitHub:
 
     def get(self, path, *, missing_ok=False):
         self.calls.append(path)
+        if path in self.comparisons:
+            return deepcopy(self.comparisons[path])
         if path == f"/compare/{COMMIT}...master":
             return deepcopy(self.comparison)
         if path.startswith("/actions/workflows/ci.yml/runs?"):
-            return {"workflow_runs": deepcopy(self.runs)}
+            query = parse_qs(urlsplit(path).query)
+            requested_sha = query.get("head_sha", [None])[0]
+            matching = [
+                run for run in self.runs if run.get("head_sha") == requested_sha
+            ]
+            return {"workflow_runs": deepcopy(matching)}
+        if path.startswith("/commits/"):
+            commit_sha = path.rsplit("/", 1)[-1]
+            if commit_sha in self.commits:
+                return deepcopy(self.commits[commit_sha])
+            if missing_ok:
+                return None
         if path == f"/git/ref/tags/{TAG}":
             return deepcopy(self.ref)
         if path.startswith("/git/tags/"):
@@ -114,6 +130,61 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertIn("head_sha=" + COMMIT, api.calls[1])
         self.assertIn("event=push", api.calls[1])
         self.assertIn("branch=master", api.calls[1])
+
+    def test_stats_only_commit_inherits_ci_from_verified_parent(self):
+        api = FakeGitHub()
+        api.comparisons[f"/compare/{STATS_COMMIT}...master"] = {
+            "status": "identical",
+            "merge_base_commit": {"sha": STATS_COMMIT},
+        }
+        api.commits[STATS_COMMIT] = {
+            "parents": [{"sha": COMMIT}],
+            "files": [{"filename": "assets/downloads.svg", "status": "modified"}],
+        }
+        result = validate(api, sha=STATS_COMMIT, checked_out_sha=STATS_COMMIT)
+        self.assertEqual(result.sha, STATS_COMMIT)
+        self.assertEqual(
+            result.ci_url,
+            "https://github.com/example/viewer/actions/runs/123",
+        )
+
+    def test_non_stats_commit_without_ci_still_fails_closed(self):
+        for files in (
+            [],
+            [{"filename": "pubspec.yaml", "status": "modified"}],
+            [
+                {"filename": "assets/downloads.svg", "status": "modified"},
+                {"filename": "lib/main.dart", "status": "modified"},
+            ],
+            [{"filename": "assets/downloads.svg", "status": "removed"}],
+        ):
+            api = FakeGitHub()
+            api.comparisons[f"/compare/{STATS_COMMIT}...master"] = {
+                "status": "identical",
+                "merge_base_commit": {"sha": STATS_COMMIT},
+            }
+            api.commits[STATS_COMMIT] = {
+                "parents": [{"sha": COMMIT}],
+                "files": files,
+            }
+            with self.subTest(files=files), self.assertRaisesRegex(
+                ReleaseError, "No CI push run"
+            ):
+                validate(api, sha=STATS_COMMIT, checked_out_sha=STATS_COMMIT)
+
+    def test_stats_commit_with_failed_parent_ci_fails_closed(self):
+        api = FakeGitHub()
+        api.runs[0]["conclusion"] = "failure"
+        api.comparisons[f"/compare/{STATS_COMMIT}...master"] = {
+            "status": "identical",
+            "merge_base_commit": {"sha": STATS_COMMIT},
+        }
+        api.commits[STATS_COMMIT] = {
+            "parents": [{"sha": COMMIT}],
+            "files": [{"filename": "assets/downloads.svg", "status": "modified"}],
+        }
+        with self.assertRaisesRegex(ReleaseError, "not successful"):
+            validate(api, sha=STATS_COMMIT, checked_out_sha=STATS_COMMIT)
 
     def test_version_mismatch_fails_before_api_reads(self):
         api = FakeGitHub()
@@ -258,7 +329,6 @@ class PrepareReleaseTests(unittest.TestCase):
         with patch("prepare_release.urlopen", side_effect=HTTPError("url", 403, "Forbidden", {}, None)):
             with self.assertRaisesRegex(ReleaseError, "HTTP 403"):
                 api.get("/git/ref/tags/v1.0.67", missing_ok=True)
-
 
     def test_release_guide_does_not_use_git_or_github(self):
         with patch.object(prepare_release, "GitHubReader", side_effect=AssertionError("network access")), patch.object(

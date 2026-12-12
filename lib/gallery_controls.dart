@@ -49,6 +49,7 @@ class GallerySearchPanel extends StatelessWidget {
     required this.onSubmitted,
     required this.onClear,
     required this.hasQuery,
+    this.siteSelector,
     this.suggestions,
     this.expanded = false,
   });
@@ -61,6 +62,7 @@ class GallerySearchPanel extends StatelessWidget {
   final ValueChanged<String> onSubmitted;
   final VoidCallback onClear;
   final bool hasQuery;
+  final Widget? siteSelector;
   final Widget? suggestions;
   final bool expanded;
 
@@ -80,12 +82,18 @@ class GallerySearchPanel extends StatelessWidget {
               Text('探索作品', style: theme.textTheme.headlineSmall),
               const SizedBox(height: 8),
               Text(
-                '从一个标签开始，找到喜欢的作品。',
+                '切换图源或从一个标签开始，找到喜欢的作品。',
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 16),
+              if (siteSelector != null) ...[
+                Text('图源站点', style: theme.textTheme.labelLarge),
+                const SizedBox(height: 4),
+                siteSelector!,
+                const SizedBox(height: 12),
+              ],
             ],
             TextField(
               controller: controller,
@@ -130,6 +138,10 @@ class GallerySearchPanel extends StatelessWidget {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
+                    if (siteSelector != null) ...[
+                      siteSelector!,
+                      const SizedBox(width: 8),
+                    ],
                     for (final filter in filters)
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
