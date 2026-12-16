@@ -28,6 +28,8 @@ VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_PAGE_SIZE = 100
 MAX_RELEASE_PAGES = 20
+MAX_STATS_ONLY_COMMITS = 15
+STATS_ONLY_PATHS = frozenset({"assets/downloads.svg"})
 
 
 def resolve_tag(ref: str) -> str:
@@ -137,6 +139,81 @@ def verify_no_existing_release(api: GitHubReader, tag: str) -> None:
     )
 
 
+def _stats_only_parent_sha(commit: object) -> str | None:
+    """Return the single parent SHA iff the commit touches only download stats SVG."""
+    if not isinstance(commit, dict):
+        return None
+    parents = commit.get("parents")
+    files = commit.get("files")
+    if (
+        not isinstance(parents, list)
+        or len(parents) != 1
+        or not isinstance(parents[0], dict)
+        or not isinstance(files, list)
+        or not files
+    ):
+        return None
+    parent_sha = parents[0].get("sha", "")
+    if not isinstance(parent_sha, str) or not SHA.fullmatch(parent_sha):
+        return None
+    for entry in files:
+        if (
+            not isinstance(entry, dict)
+            or entry.get("filename") not in STATS_ONLY_PATHS
+            or entry.get("status") not in ("modified", "added")
+        ):
+            return None
+    return parent_sha
+
+
+def _find_latest_ci_push_run(api: GitHubReader, sha: str, base_branch: str) -> dict:
+    """Locate the CI push run for sha, walking past automated stats-only commits.
+
+    Pushes made by download_stats.yml use GITHUB_TOKEN and therefore do not trigger
+    ci.yml. Walking back strictly through single-parent commits that touch only
+    assets/downloads.svg guarantees identical source, workflows, and pubspec.yaml.
+    """
+    current_sha = sha
+    for _ in range(MAX_STATS_ONLY_COMMITS + 1):
+        query = urlencode(
+            {
+                "event": "push",
+                "head_sha": current_sha,
+                "branch": base_branch,
+                "per_page": 100,
+            }
+        )
+        data = api.get(f"/actions/workflows/ci.yml/runs?{query}")
+        runs = [
+            run
+            for run in data.get("workflow_runs", [])
+            if run.get("head_sha") == current_sha
+            and run.get("event") == "push"
+            and run.get("head_branch") == base_branch
+        ]
+        if runs:
+            latest = max(
+                runs,
+                key=lambda run: (int(run["id"]), int(run.get("run_attempt", 1))),
+            )
+            if (
+                latest.get("status") != "completed"
+                or latest.get("conclusion") != "success"
+            ):
+                raise ReleaseError(
+                    "The latest CI push run is not successful; wait for or repair CI first."
+                )
+            return latest
+        commit = api.get(f"/commits/{current_sha}", missing_ok=True)
+        parent_sha = _stats_only_parent_sha(commit)
+        if parent_sha is None:
+            break
+        current_sha = parent_sha
+    raise ReleaseError(
+        f"No CI push run was found for this exact {base_branch} commit."
+    )
+
+
 @dataclass(frozen=True)
 class ReleaseMetadata:
     tag: str
@@ -171,24 +248,10 @@ def validate_release(
     ):
         raise ReleaseError(f"The release commit has not been merged into {base_branch}.")
 
-    # The newest CI push run for this exact master commit must have succeeded.
-    # Never use an older success when a more recent run is pending or failed.
-    query = urlencode(
-        {"event": "push", "head_sha": sha, "branch": base_branch, "per_page": 100}
-    )
-    data = api.get(f"/actions/workflows/ci.yml/runs?{query}")
-    runs = [
-        run
-        for run in data.get("workflow_runs", [])
-        if run.get("head_sha") == sha
-        and run.get("event") == "push"
-        and run.get("head_branch") == base_branch
-    ]
-    if not runs:
-        raise ReleaseError(f"No CI push run was found for this exact {base_branch} commit.")
-    latest = max(runs, key=lambda run: (int(run["id"]), int(run.get("run_attempt", 1))))
-    if latest.get("status") != "completed" or latest.get("conclusion") != "success":
-        raise ReleaseError("The latest CI push run is not successful; wait for or repair CI first.")
+    # The newest CI push run for this exact master commit (or its immediate
+    # code-identical ancestor before automated download_stats SVG commits) must
+    # have succeeded. Never use an older success when a newer run failed.
+    latest = _find_latest_ci_push_run(api, sha, base_branch)
 
     tag_exists = verify_tag_target(api, tag, sha, required=require_tag)
     verify_no_existing_release(api, tag)

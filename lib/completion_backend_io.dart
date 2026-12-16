@@ -187,10 +187,26 @@ class NativeCompletionBackend implements CompletionBackend {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    final worker = _worker;
+    ReceivePort? exitPort;
+    if (worker != null) {
+      exitPort = ReceivePort();
+      worker.addOnExitListener(exitPort.sendPort);
+    }
     // Only complete readiness when it has a listener from initialize().
     if (_initializing != null) _fail(StateError('Completion service disposed'));
-    _worker?.kill(priority: Isolate.immediate);
+    worker?.kill(priority: Isolate.immediate);
     _events.close();
+    if (exitPort != null) {
+      try {
+        await exitPort.first.timeout(
+          const Duration(seconds: 1),
+          onTimeout: () => null,
+        );
+      } finally {
+        exitPort.close();
+      }
+    }
   }
 }
 
@@ -244,7 +260,6 @@ Future<void> _completionWorker(List<Object?> args) async {
           throw const FormatException('Completion index checksum mismatch');
         }
         index = loaded;
-        replies.send(['ready']);
         if (cache != null) {
           File? temporary;
           try {
@@ -284,6 +299,7 @@ Future<void> _completionWorker(List<Object?> args) async {
             } catch (_) {}
           }
         }
+        replies.send(['ready']);
       } catch (error) {
         replies.send(['error', error.toString()]);
       }

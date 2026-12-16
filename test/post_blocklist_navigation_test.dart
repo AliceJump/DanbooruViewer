@@ -125,11 +125,13 @@ void main() {
           expect(find.byType(AlertDialog), findsNothing);
           expect(dragCalls, isEmpty);
 
-          // The replacement keeps its own normal hold behavior: a new long
-          // hold drags B, and a new shorter hold opens B's save flow.
+          // The replacement keeps its own normal hold behavior: holding and
+          // dragging starts native drag on B, while stationary hold opens B's
+          // action sheet without force-downloading.
           final newDrag = await tester.startGesture(holdPosition());
           await tester.pump(const Duration(milliseconds: 600));
-          await tester.pump(const Duration(milliseconds: 1100));
+          await newDrag.moveBy(const Offset(0, 24));
+          await tester.pump();
           expect(dragCalls, hasLength(1));
           expect(dragCalls.single.method, 'startDrag');
           expect(dragCalls.single.arguments, {
@@ -143,6 +145,10 @@ void main() {
           await tester.pump(const Duration(milliseconds: 600));
           await newSave.up();
           await tester.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(find.text('保存原图或视频'), findsOneWidget);
+          await tester.tap(find.text('保存原图或视频'));
+          await tester.pump();
           expect(find.byType(AlertDialog), findsOneWidget);
           expect(dragCalls, hasLength(1));
           expect(tester.takeException(), isNull);
@@ -500,12 +506,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final menu = find.byTooltip('标签操作 Blue_Hair');
-      await tester.ensureVisible(menu);
+      final chip = find.byKey(const ValueKey('post_tag_chip_Blue_Hair'));
+      await tester.ensureVisible(chip);
       for (
         var index = 0;
         index < 20 &&
-            tester.getSemantics(menu).flagsCollection.isFocused !=
+            tester.getSemantics(chip).flagsCollection.isFocused !=
                 Tristate.isTrue;
         index++
       ) {
@@ -513,10 +519,10 @@ void main() {
         await tester.pump();
       }
       expect(
-        tester.getSemantics(menu).flagsCollection.isFocused,
+        tester.getSemantics(chip).flagsCollection.isFocused,
         Tristate.isTrue,
       );
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
       await tester.pumpAndSettle();
       await tester.tap(find.text('屏蔽此标签'));
       await tester.pumpAndSettle();
@@ -566,8 +572,8 @@ void main() {
     );
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byTooltip('标签操作 cat'));
-    await tester.tap(find.byTooltip('标签操作 cat'));
+    await tester.ensureVisible(find.byKey(const ValueKey('post_tag_chip_cat')));
+    await tester.longPress(find.byKey(const ValueKey('post_tag_chip_cat')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('屏蔽此标签'));
     await tester.pumpAndSettle();

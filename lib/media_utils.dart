@@ -108,8 +108,8 @@ Future<VideoPlayerController> cachedVideoController(
   );
 }
 
-/// Stream a video through the configured proxy, publishing only complete files.
-/// The per-session token cancels navigation downloads without cancelling images.
+/// Stream a video through the configured media route, publishing only complete
+/// files. The per-session token cancels navigation downloads without cancelling images.
 Future<File> cacheVideoFile(
   String url, {
   required NetworkCancelToken cancelToken,
@@ -135,7 +135,11 @@ Future<File> cacheVideoFile(
     cancelToken.throwIfCancelled();
     output = await partial.open(mode: FileMode.write);
     final response = await (networkService ?? AppNetworkService.instance)
-        .stream(Uri.parse(url), cancelToken: cancelToken);
+        .stream(
+          Uri.parse(url),
+          cancelToken: cancelToken,
+          channel: NetworkTrafficChannel.media,
+        );
     if (response.statusCode != 200) {
       await response.stream.listen(null).cancel();
       throw NetworkException(
@@ -201,6 +205,8 @@ Future<void> openMediaExternally(
   CacheManager? cacheManager,
 }) async {
   if (!context.mounted || canInteract?.call() == false) return;
+  Timer? loadingNotice;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? loadingController;
   try {
     final remote = remoteMediaUri(url);
     if (remote == null) throw const FormatException('媒体地址无效。');
@@ -209,8 +215,20 @@ Future<void> openMediaExternally(
       if (!context.mounted || canInteract?.call() == false) return;
       opened = await launchUrl(remote, mode: LaunchMode.externalApplication);
     } else {
+      loadingNotice = Timer(const Duration(milliseconds: 250), () {
+        if (!context.mounted || canInteract?.call() == false) return;
+        loadingController = ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text('正在下载媒体以供外部打开…'),
+            duration: Duration(seconds: 15),
+          ),
+        );
+      });
       final file = await (cacheManager ?? AppCacheManager.instance)
           .getSingleFile(url);
+      loadingNotice.cancel();
+      loadingController?.close();
+      loadingController = null;
       if (!context.mounted || canInteract?.call() == false) return;
       if (defaultTargetPlatform == TargetPlatform.android) {
         final extension = remote.path.split('.').last.toLowerCase();
@@ -244,10 +262,15 @@ Future<void> openMediaExternally(
       throw const MediaSaveException('没有找到能够打开此文件的外部播放器。');
     }
   } catch (error) {
+    loadingNotice?.cancel();
+    loadingController?.close();
     if (!context.mounted || canInteract?.call() == false) return;
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(formatMediaSaveError(error))));
+  } finally {
+    loadingNotice?.cancel();
+    loadingController?.close();
   }
 }
 
@@ -545,6 +568,10 @@ class PostThumbnailTile extends StatelessWidget {
   }
 }
 
+/// Long-press gesture on post media:
+/// - On Android, holding and dragging >12px initiates native cross-app drag;
+/// - Stationary long-press release (or desktop secondary-click) opens a quiet
+///   action sheet instead of force-downloading the file without confirmation.
 class TimedMediaHoldGesture extends StatefulWidget {
   final String media;
   final Widget child;
@@ -562,45 +589,127 @@ class TimedMediaHoldGesture extends StatefulWidget {
 }
 
 class _TimedMediaHoldGestureState extends State<TimedMediaHoldGesture> {
-  Timer? _dragTimer;
+  static const double _dragStartDistance = 12.0;
+
+  bool _holdValid = false;
   bool _didStartDrag = false;
+
   bool get _canInteract => mounted && (widget.canInteract?.call() ?? true);
 
-  @override
-  void dispose() {
-    _dragTimer?.cancel();
-    super.dispose();
-  }
-
-  void _startHoldTimer() {
-    _dragTimer?.cancel();
+  void _handleLongPressStart(LongPressStartDetails _) {
+    _holdValid = _canInteract;
     _didStartDrag = false;
-    if (!_canInteract || !supportsNativeMediaDrag) return;
-    _dragTimer = Timer(const Duration(seconds: 1), () {
-      _didStartDrag = true;
-      if (_canInteract) {
-        startDrag(context, widget.media, canInteract: widget.canInteract);
-      }
-    });
   }
 
-  void _finishHold() {
-    final shouldSave =
-        !supportsNativeMediaDrag ||
-        (_dragTimer?.isActive == true && !_didStartDrag);
-    _dragTimer?.cancel();
-    if (shouldSave && _canInteract) {
-      saveMediaToGallery(context, widget.media);
+  void _handleLongPressMoveUpdate(LongPressMoveUpdateDetails details) {
+    if (!_holdValid || _didStartDrag || !_canInteract) return;
+    if (!supportsNativeMediaDrag) return;
+    if (details.localOffsetFromOrigin.distance >= _dragStartDistance) {
+      _didStartDrag = true;
+      unawaited(
+        startDrag(context, widget.media, canInteract: widget.canInteract),
+      );
     }
+  }
+
+  void _handleLongPressEnd(LongPressEndDetails _) {
+    final shouldShowMenu = _holdValid && !_didStartDrag && _canInteract;
+    _holdValid = false;
+    _didStartDrag = false;
+    if (shouldShowMenu) {
+      _showMediaActionSheet();
+    }
+  }
+
+  void _handleLongPressCancel() {
+    _holdValid = false;
+    _didStartDrag = false;
+  }
+
+  void _showMediaActionSheet() {
+    if (!_canInteract) return;
+    final parentContext = context;
+    final mediaUrl = widget.media;
+    final guard = widget.canInteract;
+
+    showModalBottomSheet<void>(
+      context: parentContext,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.download_outlined),
+                title: const Text('保存原图或视频'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  if (!parentContext.mounted || guard?.call() == false) return;
+                  saveMediaToGallery(parentContext, mediaUrl);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.open_in_new),
+                title: const Text('外部应用打开'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  if (!parentContext.mounted || guard?.call() == false) return;
+                  unawaited(
+                    openMediaExternally(
+                      parentContext,
+                      mediaUrl,
+                      canInteract: guard,
+                    ),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.link),
+                title: const Text('复制媒体直链'),
+                onTap: () async {
+                  Navigator.pop(sheetContext);
+                  if (!parentContext.mounted || guard?.call() == false) return;
+                  await Clipboard.setData(ClipboardData(text: mediaUrl));
+                  if (!parentContext.mounted) return;
+                  ScaffoldMessenger.of(
+                    parentContext,
+                  ).showSnackBar(const SnackBar(content: Text('已复制媒体直链')));
+                },
+              ),
+              if (supportsNativeMediaDrag)
+                ListTile(
+                  leading: const Icon(Icons.drag_indicator),
+                  title: const Text('拖拽分享到其他应用'),
+                  subtitle: const Text('也可按住媒体后直接拖动手指触发'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    if (!parentContext.mounted || guard?.call() == false) {
+                      return;
+                    }
+                    unawaited(
+                      startDrag(parentContext, mediaUrl, canInteract: guard),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onLongPressStart: (_) => _startHoldTimer(),
-      onLongPressEnd: (_) => _finishHold(),
-      onLongPressCancel: () => _dragTimer?.cancel(),
+      onSecondaryTap: _canInteract ? _showMediaActionSheet : null,
+      onLongPressStart: _handleLongPressStart,
+      onLongPressMoveUpdate: _handleLongPressMoveUpdate,
+      onLongPressEnd: _handleLongPressEnd,
+      onLongPressCancel: _handleLongPressCancel,
       child: widget.child,
     );
   }
@@ -613,7 +722,7 @@ Future<File> getCachedFile(String url, {int retries = 2}) async {
 
 /// 触发原生拖拽
 /// [context] 用于 SnackBar 提示错误
-/// [mediaUrl] 图片或视频 URL
+/// [media] 图片或视频 URL
 Future<void> startDrag(
   BuildContext context,
   String media, {
@@ -626,17 +735,15 @@ Future<void> startDrag(
     return;
   }
 
-  final type = isVideoUrl(media) ? "video" : "image";
+  final type = isVideoUrl(media) ? 'video' : 'image';
   String filePath;
 
   try {
     if (media.startsWith('http://') || media.startsWith('https://')) {
-      // URL → 获取缓存文件（ugoira 压缩包先合并为 GIF）
       filePath = isUgoiraUrl(media)
           ? (await getUgoiraGifFile(media)).path
           : (await getCachedFile(media)).path;
     } else {
-      // 本地文件路径
       filePath = media;
     }
 
@@ -654,7 +761,7 @@ Future<void> startDrag(
 Future<void> saveMediaToGallery(BuildContext context, String mediaUrl) async {
   await showDialog<void>(
     context: context,
-    barrierDismissible: false,
+    barrierDismissible: true,
     builder: (context) => _MediaSaveDialog(source: mediaUrl),
   );
 }

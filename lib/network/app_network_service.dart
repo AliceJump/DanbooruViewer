@@ -172,6 +172,7 @@ class AppNetworkService extends ChangeNotifier {
     Duration? timeout,
     bool retry = true,
     Map<String, String>? headers,
+    NetworkTrafficChannel channel = NetworkTrafficChannel.api,
   }) async {
     final response = await stream(
       uri,
@@ -179,6 +180,7 @@ class AppNetworkService extends ChangeNotifier {
       timeout: timeout ?? apiTimeout,
       retry: retry,
       headers: headers,
+      channel: channel,
     );
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in response.stream) {
@@ -207,13 +209,14 @@ class AppNetworkService extends ChangeNotifier {
     Duration? timeout,
     bool retry = true,
     Map<String, String>? headers,
+    NetworkTrafficChannel channel = NetworkTrafficChannel.api,
   }) async {
     await initialize();
     if (_disposed) throw const NetworkCancelledException();
     if (_configurationLoadError case final error?) throw error;
     cancelToken?.throwIfCancelled();
     validateNetworkUri(uri);
-    final settings = _settings;
+    final settings = _settings.effectiveFor(channel);
     final operation = _ActiveRequest(
       timeout ?? mediaTimeout,
       cancelToken,
@@ -340,11 +343,14 @@ class AppNetworkService extends ChangeNotifier {
     return controller.stream;
   }
 
-  http.Client createClient() => _PolicyClient(this);
+  http.Client createClient({
+    NetworkTrafficChannel channel = NetworkTrafficChannel.media,
+  }) => _PolicyClient(this, channel);
 
   Future<NetworkProbeResult> probe(
     Uri uri, {
     NetworkCancelToken? cancelToken,
+    NetworkTrafficChannel channel = NetworkTrafficChannel.api,
   }) async {
     final watch = Stopwatch()..start();
     try {
@@ -354,6 +360,7 @@ class AppNetworkService extends ChangeNotifier {
         timeout: const Duration(seconds: 15),
         retry: false,
         headers: const {'Range': 'bytes=0-1023'},
+        channel: channel,
       );
       var read = 0;
       await for (final bytes in response.stream) {
@@ -504,8 +511,9 @@ class _ActiveRequest {
 }
 
 class _PolicyClient extends http.BaseClient {
-  _PolicyClient(this.service);
+  _PolicyClient(this.service, this.channel);
   final AppNetworkService service;
+  final NetworkTrafficChannel channel;
   final Set<NetworkCancelToken> _tokens = {};
   bool _closed = false;
 
@@ -533,6 +541,7 @@ class _PolicyClient extends http.BaseClient {
         request.url,
         cancelToken: token,
         headers: request.headers,
+        channel: channel,
       );
       return http.StreamedResponse(
         _releaseOnDone(response.stream, token),

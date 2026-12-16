@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 
 import 'app_theme.dart';
 import 'app_settings_page.dart';
+import 'booru_site.dart';
 import 'post.dart';
 import 'post_filter.dart';
 import 'completion_normalization.dart';
@@ -21,15 +22,22 @@ import 'media_utils.dart';
 import 'network/app_network_service.dart';
 import 'tag_blocklist.dart';
 import 'tag_blocklist_page.dart';
+import 'tag_display_preferences.dart';
 
+export 'booru_site.dart';
 export 'completion_models.dart' show SearchCompletionSuggestion;
 export 'post.dart';
+export 'tag_display_preferences.dart';
+
+/// Responsive available-width threshold where the desktop sidebar activates.
+const double kGallerySidebarBreakpoint = 840;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Future.wait([
     AppNetworkService.instance.initialize(),
     TagBlocklist.instance.initialize(),
+    TagDisplayPreferences.instance.initialize(),
   ]);
   runApp(const MyApp());
 }
@@ -57,28 +65,44 @@ class _SearchToken {
 class SearchChip {
   final String label;
   final String queryValue;
+  final int? category;
+  final bool append;
 
-  const SearchChip({required this.label, required this.queryValue});
+  const SearchChip({
+    required this.label,
+    required this.queryValue,
+    this.category,
+    this.append = true,
+  });
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key, this.completionService, this.blocklist});
+  const MyApp({
+    super.key,
+    this.completionService,
+    this.blocklist,
+    this.tagDisplayPreferences,
+  });
 
   final CompletionService? completionService;
   final TagBlocklist? blocklist;
+  final TagDisplayPreferences? tagDisplayPreferences;
 
   @override
   Widget build(BuildContext context) {
-    return TagBlocklistScope(
-      blocklist: blocklist ?? TagBlocklist.instance,
-      child: MaterialApp(
-        title: 'Danbooru Viewer',
-        theme: AppTheme.light(),
-        darkTheme: AppTheme.dark(),
-        themeMode: ThemeMode.system,
-        home: MyHomePage(
+    return TagDisplayScope(
+      preferences: tagDisplayPreferences ?? TagDisplayPreferences.instance,
+      child: TagBlocklistScope(
+        blocklist: blocklist ?? TagBlocklist.instance,
+        child: MaterialApp(
           title: 'Danbooru Viewer',
-          completionService: completionService,
+          theme: AppTheme.light(),
+          darkTheme: AppTheme.dark(),
+          themeMode: ThemeMode.system,
+          home: MyHomePage(
+            title: 'Danbooru Viewer',
+            completionService: completionService,
+          ),
         ),
       ),
     );
@@ -92,11 +116,13 @@ class MyHomePage extends StatefulWidget {
     this.fetchPosts,
     this.completionService,
     this.saveMedia,
+    this.initialSite = BooruSite.danbooru,
   });
 
   final String title;
   final Future<http.Response> Function(Uri)? fetchPosts;
   final MediaSaver? saveMedia;
+  final BooruSite initialSite;
 
   /// This page owns and disposes the supplied service, including test services.
   /// Child routes share it without taking ownership.
@@ -124,6 +150,7 @@ class _MyHomePageState extends State<MyHomePage> {
   double _chromeScrollTravel = 0;
   ScrollDirection _chromeScrollDirection = ScrollDirection.idle;
   String _activeQuerySummary = '全部作品';
+  late BooruSite _activeSite;
   List<Post> _posts = [];
   List<Post> _visiblePosts = [];
   TagBlocklist _blocklist = TagBlocklist.instance;
@@ -136,6 +163,7 @@ class _MyHomePageState extends State<MyHomePage> {
   String? _lastCompletionQuery;
   bool _isQueryPending = false;
   bool _updatingSearchText = false;
+  final Map<String, CompletionTagInfo> _completionInfoByInsertValue = {};
   final Map<String, String> _completionDisplayByInsertValue = {};
   final Map<String, int> _completionCategoryByInsertValue = {};
   final List<SearchChip> _searchChips = [];
@@ -148,6 +176,7 @@ class _MyHomePageState extends State<MyHomePage> {
   int _requestGeneration = 0;
   bool _hasMorePosts = true;
   String _activeQueryTags = '';
+  Set<String>? _activeClientRatings;
   String? _postsError;
   bool _failedLoadMore = false;
   NetworkCancelToken? _postsCancelToken;
@@ -157,24 +186,38 @@ class _MyHomePageState extends State<MyHomePage> {
   bool _isMultiSelectMode = false;
   final Set<int> _selectedItems = {};
 
-  Map<String, bool> ratingOptions = {
-    "全年龄 (R-0)": false,
-    "轻度提示 (R-12)": false,
-    "青少年警告 (R-15)": false,
-    "成人限制 (R-18)": false,
-  };
+  late Map<String, bool> ratingOptions;
 
   @override
   void initState() {
     super.initState();
+    _activeSite = widget.initialSite;
+    ratingOptions = _activeSite.createDefaultRatingOptions();
     _completionService = widget.completionService ?? IndexedCompletionService();
     AppNetworkService.instance.addListener(_networkSettingsChanged);
     _searchController.addListener(_refreshCompletionSuggestions);
     _searchFocusNode.addListener(_handleSearchFocusChanged);
     _scrollController.addListener(_handleGalleryScroll);
-    // 启动时加载一次空搜索
     _fetchPosts();
     _loadCompletionSuggestions();
+  }
+
+  String get _effectiveAppBarTitle =>
+      widget.title == BooruSite.danbooru.appTitle
+      ? _activeSite.appTitle
+      : widget.title;
+
+  void _switchSite(BooruSite site) {
+    if (site == _activeSite) return;
+    _cancelCompletionQuery();
+    setState(() {
+      _activeSite = site;
+      ratingOptions = site.createDefaultRatingOptions();
+      _activeClientRatings = null;
+      _showSuggestions = false;
+      _isQueryPending = false;
+    });
+    _fetchPosts();
   }
 
   @override
@@ -191,10 +234,23 @@ class _MyHomePageState extends State<MyHomePage> {
     _refreshVisiblePosts();
   }
 
+  bool _matchesActivePostFilters(Post post) {
+    if (_blocklist.hides(postTagsForBlocking(post))) return false;
+    final clientRatings = _activeClientRatings;
+    if (clientRatings != null &&
+        clientRatings.isNotEmpty &&
+        !clientRatings.contains(post.rating.trim().toLowerCase())) {
+      return false;
+    }
+    return true;
+  }
+
+  bool get _hasClientPostFilter =>
+      _blocklist.isFiltering ||
+      (_activeClientRatings != null && _activeClientRatings!.isNotEmpty);
+
   void _refreshVisiblePosts() {
-    _visiblePosts = _posts
-        .where((post) => !_blocklist.hides(postTagsForBlocking(post)))
-        .toList();
+    _visiblePosts = _posts.where(_matchesActivePostFilters).toList();
     final visibleIds = _visiblePosts.map((post) => post.id).toSet();
     final hadSelection = _selectedItems.isNotEmpty;
     _selectedItems.removeWhere((id) => !visibleIds.contains(id));
@@ -259,8 +315,6 @@ class _MyHomePageState extends State<MyHomePage> {
         !_showSuggestions &&
         !controlFocused;
 
-    // Only the gallery's actual user scroll drives the chrome. Layout
-    // corrections, programmatic jumps and edge bounce must not reverse it.
     if (!canCollapse ||
         position.outOfRange ||
         !position.isScrollingNotifier.value ||
@@ -297,9 +351,6 @@ class _MyHomePageState extends State<MyHomePage> {
         notification.metrics.axis == Axis.vertical &&
         _scrollController.hasClients &&
         _scrollController.position.pixels != _lastGalleryOffset) {
-      // Viewport changes can silently clamp the position without notifying the
-      // controller. Do not count that correction as the next user's gesture.
-      // Ordinary metrics updates keep the accumulated user travel intact.
       _resetChromeScrollTravel();
     }
     return false;
@@ -312,7 +363,6 @@ class _MyHomePageState extends State<MyHomePage> {
       _searchFocusNode.requestFocus();
       return;
     }
-    // Hidden controls are excluded from focus until the expanded tree builds.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _searchFocusNode.requestFocus();
     });
@@ -396,7 +446,6 @@ class _MyHomePageState extends State<MyHomePage> {
   void _refreshCompletionSuggestions() {
     if (!mounted || _updatingSearchText || !_searchFocusNode.hasFocus) return;
     final query = normalizeCompletionKey(_currentSearchToken().value);
-    // Selection/composing notifications with the same token need no new query.
     if (query == _lastCompletionQuery) return;
     _completionDebounce?.cancel();
     final generation = ++_completionGeneration;
@@ -408,7 +457,6 @@ class _MyHomePageState extends State<MyHomePage> {
         _visibleSuggestions = _bootstrapSuggestions;
       } else {
         _completionQueryError = null;
-        // Retain only useful previous results while the indexed query runs.
         _visibleSuggestions = _visibleSuggestions.where((item) {
           return normalizeCompletionKey(item.value).contains(query) ||
               normalizeCompletionKey(item.insertValue).contains(query);
@@ -424,7 +472,23 @@ class _MyHomePageState extends State<MyHomePage> {
 
   Future<void> _runCompletionSearch(String query, int generation) async {
     try {
-      final matches = await _completionService.search(query, limit: 10);
+      var matches = await _completionService.search(query, limit: 10);
+      if (_activeSite == BooruSite.yandere &&
+          widget.completionService == null &&
+          matches.length < 10 &&
+          RegExp(r'^[a-z0-9_:-]+$').hasMatch(query)) {
+        final remote = await _fetchYandereRemoteTags(query);
+        if (remote.isNotEmpty) {
+          final seen = matches
+              .map((item) => normalizeCompletionKey(item.insertValue))
+              .toSet();
+          matches = [
+            ...matches,
+            for (final item in remote)
+              if (seen.add(normalizeCompletionKey(item.insertValue))) item,
+          ].take(10).toList();
+        }
+      }
       if (!mounted ||
           generation != _completionGeneration ||
           !_searchFocusNode.hasFocus) {
@@ -448,6 +512,39 @@ class _MyHomePageState extends State<MyHomePage> {
     }
   }
 
+  Future<List<SearchCompletionSuggestion>> _fetchYandereRemoteTags(
+    String query,
+  ) async {
+    try {
+      final uri = Uri.https('yande.re', '/tag.json', {
+        'name': '$query*',
+        'order': 'count',
+        'limit': '10',
+      });
+      final response = await AppNetworkService.instance.get(
+        uri,
+        timeout: const Duration(seconds: 4),
+        retry: false,
+      );
+      if (response.statusCode != 200) return const [];
+      final decoded = json.decode(response.body);
+      if (decoded is! List) return const [];
+      return [
+        for (final entry in decoded)
+          if (entry is Map && entry['name'] is String)
+            SearchCompletionSuggestion(
+              value: entry['name'] as String,
+              insertValue: entry['name'] as String,
+              source: 'yande.re',
+              score: (entry['count'] as num?)?.toInt() ?? 0,
+              category: (entry['type'] as num?)?.toInt(),
+            ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   void _setSearchInput(String text) {
     _updatingSearchText = true;
     try {
@@ -463,16 +560,38 @@ class _MyHomePageState extends State<MyHomePage> {
   void _rememberCompletionMetadata(Map<String, CompletionTagInfo> metadata) {
     for (final entry in metadata.entries) {
       final key = normalizeCompletionKey(entry.key);
+      _completionInfoByInsertValue[key] = entry.value;
       _completionDisplayByInsertValue[key] = entry.value.label;
       final category = entry.value.category;
       if (category != null) _completionCategoryByInsertValue[key] = category;
     }
-    // Only labels encountered in this session enter the UI isolate.
     while (_completionDisplayByInsertValue.length > 512) {
       final key = _completionDisplayByInsertValue.keys.first;
+      _completionInfoByInsertValue.remove(key);
       _completionDisplayByInsertValue.remove(key);
       _completionCategoryByInsertValue.remove(key);
     }
+  }
+
+  String _resolvedChipDisplayLabel(SearchChip chip, TagDisplayMode mode) {
+    final key = normalizeCompletionKey(chip.queryValue);
+    final info = _completionInfoByInsertValue[key];
+    if (info != null) {
+      return info.resolveLabel(chip.queryValue, mode);
+    }
+    if (mode == TagDisplayMode.englishOnly) return chip.queryValue;
+    if (chip.label != chip.queryValue) {
+      return CompletionTagInfo(
+        label: chip.label,
+      ).resolveLabel(chip.queryValue, mode);
+    }
+    return chip.label;
+  }
+
+  int? _resolvedChipCategory(SearchChip chip) {
+    if (chip.category != null) return chip.category;
+    final key = normalizeCompletionKey(chip.queryValue);
+    return _completionCategoryByInsertValue[key];
   }
 
   Future<void> _resolveChipLabel(SearchChip chip) async {
@@ -480,15 +599,47 @@ class _MyHomePageState extends State<MyHomePage> {
       final metadata = await _completionService.lookup([chip.queryValue]);
       if (!mounted) return;
       _rememberCompletionMetadata(metadata);
+      final normalized = normalizeCompletionKey(chip.queryValue);
       final index = _searchChips.indexWhere((item) => identical(item, chip));
-      final label = metadata[normalizeCompletionKey(chip.queryValue)]?.label;
-      if (index < 0 || label == null || label == chip.label) return;
-      setState(() {
-        _searchChips[index] = SearchChip(
-          label: label,
-          queryValue: chip.queryValue,
+      final info = metadata[normalized];
+      if (index >= 0 && info != null) {
+        setState(() {
+          _searchChips[index] = SearchChip(
+            label: info.label,
+            queryValue: chip.queryValue,
+            category: info.category ?? chip.category,
+            append: chip.append,
+          );
+        });
+        return;
+      }
+      if (metadata.isEmpty &&
+          chip.queryValue.codeUnits.any((unit) => unit > 0x7f)) {
+        final candidates = await _completionService.search(
+          chip.queryValue,
+          limit: 5,
         );
-      });
+        if (!mounted) return;
+        final exact = candidates
+            .where((item) => normalizeCompletionKey(item.value) == normalized)
+            .firstOrNull;
+        final currentIndex = _searchChips.indexWhere(
+          (item) => identical(item, chip),
+        );
+        if (exact != null &&
+            currentIndex >= 0 &&
+            exact.insertValue != chip.queryValue) {
+          setState(() {
+            _searchChips[currentIndex] = SearchChip(
+              label: exact.value,
+              queryValue: exact.insertValue,
+              category: exact.category ?? chip.category,
+              append: chip.append,
+            );
+          });
+          _fetchPosts();
+        }
+      }
     } catch (e) {
       debugPrint('Failed to resolve search tag label: $e');
     }
@@ -512,15 +663,19 @@ class _MyHomePageState extends State<MyHomePage> {
     final remainingText = '$prefix$suffix'.trim();
 
     _cancelCompletionQuery();
+    final chip = SearchChip(
+      label: suggestion.value,
+      queryValue: suggestion.insertValue,
+      category: suggestion.category,
+    );
     setState(() {
-      _upsertSearchChip(
-        SearchChip(label: suggestion.value, queryValue: suggestion.insertValue),
-      );
+      _upsertSearchChip(chip);
       _setSearchInput(remainingText);
       _showSuggestions = false;
       _isQueryPending = false;
     });
     _fetchPosts();
+    unawaited(_resolveChipLabel(chip));
   }
 
   void _removeSearchChip(int index) {
@@ -530,9 +685,13 @@ class _MyHomePageState extends State<MyHomePage> {
     _fetchPosts();
   }
 
-  void _addSearchChip(String label, String queryValue) {
+  void _addSearchChip(String label, String queryValue, {int? category}) {
     _cancelCompletionQuery();
-    final chip = SearchChip(label: label, queryValue: queryValue);
+    final chip = SearchChip(
+      label: label,
+      queryValue: queryValue,
+      category: category,
+    );
     setState(() {
       _upsertSearchChip(chip);
       _setSearchInput('');
@@ -543,21 +702,75 @@ class _MyHomePageState extends State<MyHomePage> {
     unawaited(_resolveChipLabel(chip));
   }
 
-  /// 回车时把输入框中的文本当作一个整体标签加入搜索。
-  ///
-  /// 空格不做特殊处理：整行（去除首尾空白后）作为一个标签 chip，
-  /// 不按空格拆分。若命中补全数据则 chip 显示中文名，查询词仍用原文。
+  void _replaceWithSearchChip(
+    String label,
+    String queryValue, {
+    int? category,
+  }) {
+    _cancelCompletionQuery();
+    final chip = SearchChip(
+      label: label,
+      queryValue: queryValue,
+      category: category,
+      append: false,
+    );
+    setState(() {
+      _searchChips
+        ..clear()
+        ..add(chip);
+      _setSearchInput('');
+      _showSuggestions = false;
+      _isQueryPending = false;
+    });
+    _fetchPosts();
+    unawaited(_resolveChipLabel(chip));
+  }
+
   void _submitSearchText(String text) {
     _cancelCompletionQuery();
-    final tag = text.trim();
-    if (tag.isEmpty) {
+    final tokens = text
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((token) => token.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) {
       _fetchPosts();
       return;
     }
-    _addSearchChip(
-      _completionDisplayByInsertValue[normalizeCompletionKey(tag)] ?? tag,
-      tag,
-    );
+    final addedChips = <SearchChip>[];
+    final knownSuggestions = [..._visibleSuggestions, ..._bootstrapSuggestions];
+    setState(() {
+      for (final token in tokens) {
+        final key = normalizeCompletionKey(token);
+        final exact = knownSuggestions
+            .where(
+              (item) =>
+                  normalizeCompletionKey(item.value) == key ||
+                  normalizeCompletionKey(item.insertValue) == key,
+            )
+            .firstOrNull;
+        final chip = exact != null
+            ? SearchChip(
+                label: exact.value,
+                queryValue: exact.insertValue,
+                category: exact.category,
+              )
+            : SearchChip(
+                label: _completionDisplayByInsertValue[key] ?? token,
+                queryValue: token,
+                category: _completionCategoryByInsertValue[key],
+              );
+        _upsertSearchChip(chip);
+        addedChips.add(chip);
+      }
+      _setSearchInput('');
+      _showSuggestions = false;
+      _isQueryPending = false;
+    });
+    _fetchPosts();
+    for (final chip in addedChips) {
+      unawaited(_resolveChipLabel(chip));
+    }
   }
 
   void _upsertSearchChip(SearchChip chip) {
@@ -574,9 +787,21 @@ class _MyHomePageState extends State<MyHomePage> {
   void _handleSearchResult(Object? result) {
     if (!mounted) return;
     if (result is SearchChip) {
-      _addSearchChip(result.label, result.queryValue);
+      if (result.append) {
+        _addSearchChip(
+          result.label,
+          result.queryValue,
+          category: result.category,
+        );
+      } else {
+        _replaceWithSearchChip(
+          result.label,
+          result.queryValue,
+          category: result.category,
+        );
+      }
     } else if (result is String) {
-      _addSearchChip(result, result);
+      _replaceWithSearchChip(result, result);
     }
   }
 
@@ -674,37 +899,8 @@ class _MyHomePageState extends State<MyHomePage> {
     return postsById.values.toList();
   }
 
-  List<String> getSelectedRatings() {
-    List<String> selected = [];
-    ratingOptions.forEach((key, value) {
-      if (value) {
-        switch (key) {
-          case "全年龄 (R-0)":
-            selected.add('g');
-            break;
-          case "轻度提示 (R-12)":
-            selected.add('s');
-            break;
-          case "青少年警告 (R-15)":
-            selected.add('q');
-            break;
-          case "成人限制 (R-18)":
-            selected.add('e');
-            break;
-        }
-      }
-    });
-    return selected;
-  }
-
-  String _queryTags() {
-    final ratings = getSelectedRatings();
-    return [
-      ..._searchChips.map((chip) => chip.queryValue),
-      ..._searchController.text.split(' ').where((tag) => tag.isNotEmpty),
-      if (ratings.isNotEmpty) 'rating:${ratings.join(',')}',
-    ].join(' ');
-  }
+  List<String> getSelectedRatings() =>
+      _activeSite.selectedRatingCodes(ratingOptions);
 
   Future<void> _fetchPosts({
     bool isLoadMore = false,
@@ -721,14 +917,21 @@ class _MyHomePageState extends State<MyHomePage> {
         : ++_requestGeneration;
     var requestPage = isLoadMore ? _page + 1 : 1;
     var appendResults = isLoadMore;
-    // Pagination and refresh belong to the visible gallery, even while a new
-    // query is being edited in the input field.
+    final site = _activeSite;
+    final displayMode = mounted
+        ? TagDisplayScope.readOf(context).mode
+        : TagDisplayMode.zhThenJa;
     if (!isLoadMore && !isRefresh) {
-      _activeQueryTags = _queryTags();
+      final plan = site.buildQueryPlan(
+        tags: _searchChips.map((chip) => chip.queryValue).toList(),
+        ratings: getSelectedRatings(),
+      );
+      _activeQueryTags = plan.serverTags;
+      _activeClientRatings = plan.clientRatings;
       final summary = [
-        ..._searchChips.map((chip) => chip.label),
-        if (_searchController.text.trim().isNotEmpty)
-          _searchController.text.trim(),
+        ..._searchChips.map(
+          (chip) => _resolvedChipDisplayLabel(chip, displayMode),
+        ),
         ...ratingOptions.entries
             .where((entry) => entry.value)
             .map((entry) => entry.key),
@@ -758,15 +961,12 @@ class _MyHomePageState extends State<MyHomePage> {
     }
 
     try {
-      // A filtered page is still a real server page. Look ahead at most three
-      // pages per action, then offer an explicit continuation instead of an
-      // unbounded request loop when every result matches the local blocklist.
       for (var fetchedPages = 0; fetchedPages < 3; fetchedPages++) {
-        final uri = Uri.https('danbooru.donmai.us', '/posts.json', {
-          'tags': requestTags,
-          'limit': '100',
-          'page': '$requestPage',
-        });
+        final uri = site.buildPostsUri(
+          tags: requestTags,
+          page: requestPage,
+          limit: 100,
+        );
         final response = widget.fetchPosts == null
             ? await AppNetworkService.instance.get(
                 uri,
@@ -779,13 +979,14 @@ class _MyHomePageState extends State<MyHomePage> {
         if (response.statusCode != 200) {
           _recordPostsError(switch (response.statusCode) {
             401 || 403 => '服务器拒绝访问（HTTP ${response.statusCode}），请检查站点权限或访问限制。',
+            422 =>
+              '${site.displayName} 匿名搜索超出标签组合上限（HTTP 422，Danbooru 最多同时组合 2 个标签），请删减标签或切换至 Yande.re。',
             429 => '请求过于频繁（HTTP 429），请稍后再试。',
             _ => '请求失败（HTTP ${response.statusCode}），请稍后重试。',
           }, isLoadMore: appendResults);
           return;
         }
-        final List<dynamic> postsJson = json.decode(response.body);
-        final newPosts = postsJson.map((json) => Post.fromJson(json)).toList();
+        final newPosts = site.parsePosts(response.body);
         var addedVisible = false;
         setState(() {
           if (!appendResults) _posts = [];
@@ -794,14 +995,12 @@ class _MyHomePageState extends State<MyHomePage> {
               .where((post) => knownIds.add(post.id))
               .toList();
           _posts.addAll(added);
-          addedVisible = added.any(
-            (post) => !_blocklist.hides(postTagsForBlocking(post)),
-          );
+          addedVisible = added.any(_matchesActivePostFilters);
           _page = requestPage;
           _hasMorePosts = newPosts.isNotEmpty;
           _refreshVisiblePosts();
         });
-        if (!_hasMorePosts || !_blocklist.isFiltering || addedVisible) break;
+        if (!_hasMorePosts || !_hasClientPostFilter || addedVisible) break;
         appendResults = true;
         requestPage++;
       }
@@ -843,6 +1042,7 @@ class _MyHomePageState extends State<MyHomePage> {
       _setSearchInput('');
       _searchChips.clear();
       ratingOptions.updateAll((key, value) => false);
+      _activeClientRatings = null;
       _showSuggestions = false;
       _isQueryPending = false;
     });
@@ -867,16 +1067,27 @@ class _MyHomePageState extends State<MyHomePage> {
     if (_isMultiSelectMode || !_visiblePosts.any((post) => post.id == postId)) {
       return;
     }
-    final rawIndex = _posts.indexWhere((post) => post.id == postId);
+    final candidatePosts = _activeClientRatings == null
+        ? _posts
+        : _posts
+              .where(
+                (post) => _activeClientRatings!.contains(
+                  post.rating.trim().toLowerCase(),
+                ),
+              )
+              .toList();
+    final rawIndex = candidatePosts.indexWhere((post) => post.id == postId);
     if (rawIndex < 0) return;
     final result = await openPostDetailPage(
       context: context,
-      posts: _posts,
+      posts: candidatePosts,
       initialIndex: rawIndex,
       blocklist: _blocklist,
       completionDisplayByValue: _completionDisplayByInsertValue,
       completionCategoryByValue: _completionCategoryByInsertValue,
       completionService: _completionService,
+      site: _activeSite,
+      activeSearchTags: _searchChips.map((chip) => chip.queryValue).toList(),
     );
 
     _handleSearchResult(result);
@@ -884,15 +1095,16 @@ class _MyHomePageState extends State<MyHomePage> {
 
   AppBar _buildDefaultAppBar({required bool narrow}) {
     final hiddenCount = _posts.length - _visiblePosts.length;
+    final titleText = _effectiveAppBarTitle;
     final summary =
         '${_visiblePosts.length} 张 · $_activeQuerySummary'
-        '${hiddenCount > 0 ? ' · 已屏蔽 $hiddenCount 张' : ''}';
+        '${hiddenCount > 0 && _blocklist.isFiltering ? ' · 已屏蔽 $hiddenCount 张' : ''}';
     return AppBar(
       title: narrow
           ? Tooltip(
-              message: _mobileChromeCollapsed ? summary : widget.title,
+              message: _mobileChromeCollapsed ? summary : titleText,
               child: Text(
-                _mobileChromeCollapsed ? summary : widget.title,
+                _mobileChromeCollapsed ? summary : titleText,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: _mobileChromeCollapsed
@@ -919,7 +1131,7 @@ class _MyHomePageState extends State<MyHomePage> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    widget.title,
+                    titleText,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -934,7 +1146,8 @@ class _MyHomePageState extends State<MyHomePage> {
           onPressed: () => Navigator.push<void>(
             context,
             MaterialPageRoute(
-              builder: (_) => AppSettingsPage(blocklist: _blocklist),
+              builder: (_) =>
+                  AppSettingsPage(blocklist: _blocklist, site: _activeSite),
             ),
           ),
         ),
@@ -949,6 +1162,7 @@ class _MyHomePageState extends State<MyHomePage> {
                   completionDisplayByValue: _completionDisplayByInsertValue,
                   completionCategoryByValue: _completionCategoryByInsertValue,
                   completionService: _completionService,
+                  site: _activeSite,
                 ),
               ),
             );
@@ -990,8 +1204,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// 把候选按分类分组，返回扁平行列表（分组头 + 候选）。
-  /// 分组顺序按 [_categoryOrder]，未分类的归到末尾。
   List<Object> _groupedCompletionRows() {
     final rows = <Object>[];
     final byCategory = <int?, List<SearchCompletionSuggestion>>{};
@@ -1002,7 +1214,7 @@ class _MyHomePageState extends State<MyHomePage> {
     final ordered = [
       ..._categoryOrder.map((c) => c),
       ...byCategory.keys.where((c) => c != null && !_categoryOrder.contains(c)),
-      null, // 未分类放最后
+      null,
     ];
 
     for (final category in ordered) {
@@ -1011,7 +1223,7 @@ class _MyHomePageState extends State<MyHomePage> {
       final name = category == null
           ? '未分类'
           : _categoryNames[category] ?? '分类 $category';
-      rows.add(name);
+      rows.add((category, name));
       rows.addAll(items);
     }
     return rows;
@@ -1029,8 +1241,7 @@ class _MyHomePageState extends State<MyHomePage> {
         ? '正在查找标签建议...'
         : errorText ?? '没有匹配的补全建议';
 
-    return Container(
-      constraints: const BoxConstraints(maxHeight: 220),
+    return DecoratedBox(
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(12),
@@ -1056,20 +1267,40 @@ class _MyHomePageState extends State<MyHomePage> {
                   itemCount: rows.length,
                   itemBuilder: (context, index) {
                     final row = rows[index];
-                    if (row is String) {
+                    if (row is (int?, String)) {
+                      final palette = AppTheme.categoryPalette(context, row.$1);
                       return Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-                        child: Text(
-                          row,
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(
-                                color: Theme.of(context).colorScheme.primary,
-                                fontWeight: FontWeight.w500,
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: palette.foreground,
+                                shape: BoxShape.circle,
                               ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              row.$2,
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(
+                                    color: palette.foreground,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ],
                         ),
                       );
                     }
                     final suggestion = row as SearchCompletionSuggestion;
+                    final subtitle = formatCompletionSubtitle(
+                      displayValue: suggestion.value,
+                      insertValue: suggestion.insertValue,
+                      score: suggestion.score,
+                      source: suggestion.source,
+                    );
                     return ListTile(
                       dense: true,
                       title: Text(
@@ -1077,9 +1308,13 @@ class _MyHomePageState extends State<MyHomePage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      subtitle: Text(
-                        '${suggestion.source} · ${suggestion.score}',
-                      ),
+                      subtitle: subtitle == null
+                          ? null
+                          : Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                       onTap: () => _applyCompletionSuggestion(suggestion),
                     );
                   },
@@ -1089,16 +1324,17 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  void _showTagValue(SearchChip chip) {
+  void _showTagValue(SearchChip chip, TagDisplayMode mode) {
+    final display = _resolvedChipDisplayLabel(chip, mode);
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('搜索标签'),
         content: SingleChildScrollView(
           child: SelectableText(
-            chip.label == chip.queryValue
+            display == chip.queryValue
                 ? chip.queryValue
-                : '${chip.label}\n\n${chip.queryValue}',
+                : '$display\n\n${chip.queryValue}',
           ),
         ),
         actions: [
@@ -1111,13 +1347,36 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  Widget _buildSearchPanel({required bool expanded}) {
+  Widget _buildSiteSelector() {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final site in BooruSite.values)
+          ChoiceChip(
+            key: ValueKey('site_${site.id}'),
+            showCheckmark: false,
+            label: Text(site.displayName),
+            selected: _activeSite == site,
+            onSelected: (selected) {
+              if (selected) _switchSite(site);
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSearchPanel({
+    required bool expanded,
+    required TagDisplayMode displayMode,
+  }) {
     return LayoutBuilder(
       builder: (context, constraints) {
         return GallerySearchPanel(
           controller: _searchController,
           focusNode: _searchFocusNode,
           expanded: expanded,
+          siteSelector: _buildSiteSelector(),
           hasQuery:
               _searchChips.isNotEmpty ||
               _searchController.text.isNotEmpty ||
@@ -1133,24 +1392,45 @@ class _MyHomePageState extends State<MyHomePage> {
           },
           selectedTags: [
             for (var index = 0; index < _searchChips.length; index++)
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: (constraints.maxWidth - 32).clamp(
-                    0,
-                    double.infinity,
-                  ),
-                ),
-                child: InputChip(
-                  label: Text(
-                    _searchChips[index].label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  tooltip: '查看完整标签',
-                  deleteButtonTooltipMessage: '移除标签',
-                  onPressed: () => _showTagValue(_searchChips[index]),
-                  onDeleted: () => _removeSearchChip(index),
-                ),
+              Builder(
+                builder: (context) {
+                  final chip = _searchChips[index];
+                  final label = _resolvedChipDisplayLabel(chip, displayMode);
+                  final category = _resolvedChipCategory(chip);
+                  final palette = category == null
+                      ? null
+                      : AppTheme.categoryPalette(context, category);
+                  return ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: (constraints.maxWidth - 32).clamp(
+                        0,
+                        double.infinity,
+                      ),
+                    ),
+                    child: InputChip(
+                      backgroundColor: palette?.background,
+                      side: palette == null
+                          ? null
+                          : BorderSide(color: palette.border, width: 0.8),
+                      deleteIconColor: palette?.foreground,
+                      label: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: palette == null
+                            ? null
+                            : TextStyle(
+                                color: palette.foreground,
+                                fontWeight: FontWeight.w500,
+                              ),
+                      ),
+                      tooltip: '查看完整标签',
+                      deleteButtonTooltipMessage: '移除标签',
+                      onPressed: () => _showTagValue(chip, displayMode),
+                      onDeleted: () => _removeSearchChip(index),
+                    ),
+                  );
+                },
               ),
           ],
           filters: [
@@ -1164,7 +1444,10 @@ class _MyHomePageState extends State<MyHomePage> {
                 },
               ),
           ],
-          suggestions: _showSuggestions ? _buildCompletionPanel() : null,
+          suggestions:
+              _showSuggestions && !(_narrowLayout && _mobileChromeCollapsed)
+              ? _buildCompletionPanel()
+              : null,
         );
       },
     );
@@ -1209,11 +1492,28 @@ class _MyHomePageState extends State<MyHomePage> {
               : null,
         );
       }
+      if (_posts.isNotEmpty && _activeClientRatings != null) {
+        return GalleryEmptyState(
+          icon: Icons.filter_alt_off_outlined,
+          title: '当前页没有匹配分级的结果',
+          subtitle: _hasMorePosts
+              ? '因 Danbooru 匿名双标签限制，分级已在本地过滤（已检查 ${_posts.length} 项），可继续向后加载。'
+              : '已检查全部 ${_posts.length} 项结果，均不匹配当前所选分级。',
+          action: _hasMorePosts
+              ? FilledButton.icon(
+                  key: const ValueKey('continue_filtered_pages'),
+                  onPressed: () => _fetchPosts(isLoadMore: true),
+                  icon: const Icon(Icons.expand_more),
+                  label: const Text('继续加载'),
+                )
+              : null,
+        );
+      }
       return GalleryEmptyState(
         icon: Icons.image_search_outlined,
         title: '暂无结果',
         subtitle: '试试其他标签或筛选条件',
-        action: _activeQueryTags.isNotEmpty
+        action: _activeQueryTags.isNotEmpty || _activeClientRatings != null
             ? OutlinedButton(onPressed: _clearSearch, child: const Text('清空筛选'))
             : null,
       );
@@ -1259,6 +1559,9 @@ class _MyHomePageState extends State<MyHomePage> {
   }
 
   Widget _buildGalleryPane({bool narrow = false}) {
+    final blockedCount = _posts
+        .where((post) => _blocklist.hides(postTagsForBlocking(post)))
+        .length;
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxHeight < 240;
@@ -1307,7 +1610,7 @@ class _MyHomePageState extends State<MyHomePage> {
                               ),
                             TagBlocklistStatus(
                               blocklist: _blocklist,
-                              hiddenCount: _posts.length - _visiblePosts.length,
+                              hiddenCount: blockedCount,
                             ),
                           ],
                         ),
@@ -1328,17 +1631,27 @@ class _MyHomePageState extends State<MyHomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final availableWidth =
-            constraints.maxWidth - MediaQuery.paddingOf(context).horizontal;
-        _narrowLayout = availableWidth < 1000;
-        return _buildPage(narrow: _narrowLayout);
-      },
+    final displayPrefs = TagDisplayScope.of(context);
+    final horizontalPadding = MediaQuery.paddingOf(context).horizontal;
+    return AnimatedBuilder(
+      animation: displayPrefs,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          final availableWidth = constraints.maxWidth - horizontalPadding;
+          _narrowLayout = availableWidth < kGallerySidebarBreakpoint;
+          return _buildPage(
+            narrow: _narrowLayout,
+            displayMode: displayPrefs.mode,
+          );
+        },
+      ),
     );
   }
 
-  Widget _buildPage({required bool narrow}) {
+  Widget _buildPage({
+    required bool narrow,
+    required TagDisplayMode displayMode,
+  }) {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
@@ -1365,13 +1678,16 @@ class _MyHomePageState extends State<MyHomePage> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final expanded = !narrow;
-                  final panel = _buildSearchPanel(expanded: expanded);
+                  final panel = _buildSearchPanel(
+                    expanded: expanded,
+                    displayMode: displayMode,
+                  );
                   if (expanded) {
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         SizedBox(
-                          width: 320,
+                          width: 304,
                           child: Material(
                             color: Theme.of(
                               context,
@@ -1396,7 +1712,7 @@ class _MyHomePageState extends State<MyHomePage> {
                             children: [
                               ConstrainedBox(
                                 constraints: BoxConstraints(
-                                  maxHeight: constraints.maxHeight * 0.46,
+                                  maxHeight: constraints.maxHeight * 0.42,
                                 ),
                                 child: SingleChildScrollView(child: panel),
                               ),

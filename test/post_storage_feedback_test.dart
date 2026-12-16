@@ -123,8 +123,9 @@ void main() {
     final backend = FailingPreferencesStore();
     backend.setFailures['favorite_tags_v2'] = PreferenceFailure.throwException;
     await _open(tester, backend);
-    await tester.ensureVisible(find.byTooltip('标签操作 cat'));
-    await tester.tap(find.byTooltip('标签操作 cat'));
+    final catChip = find.byKey(const ValueKey('post_tag_chip_cat'));
+    await tester.ensureVisible(catChip);
+    await tester.longPress(catChip);
     await tester.pumpAndSettle();
     await tester.tap(find.text('收藏标签'));
     await tester.pumpAndSettle();
@@ -160,8 +161,9 @@ void main() {
       backend.setFailures[TagBlocklist.storageKey] =
           PreferenceFailure.returnFalse;
       await _open(tester, backend);
-      await tester.ensureVisible(find.byTooltip('标签操作 cat'));
-      await tester.tap(find.byTooltip('标签操作 cat'));
+      final catChip = find.byKey(const ValueKey('post_tag_chip_cat'));
+      await tester.ensureVisible(catChip);
+      await tester.longPress(catChip);
       await tester.pumpAndSettle();
       await tester.tap(find.text('屏蔽此标签'));
       await tester.pumpAndSettle();

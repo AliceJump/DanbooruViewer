@@ -177,6 +177,20 @@ class CompletionExportSnapshotTest(unittest.TestCase):
         with patch.object(exporter, "build_suggestions", side_effect=AssertionError("unexpected rebuild")):
             exporter.main()
 
+    def test_post_count_column_upgrades_candidate_scores(self):
+        self.writer.execute("ALTER TABLE tags ADD COLUMN post_count INTEGER")
+        self.writer.execute(
+            "INSERT INTO tags VALUES ('popular_tag', 0, ?, 1, 420000)",
+            (json.dumps([
+                {"value": "popular_tag", "insert_value": "popular_tag", "source": "tag", "score": 100},
+                {"value": "热门标签", "insert_value": "popular_tag", "source": "wiki_other_name", "score": 90},
+            ]),),
+        )
+        self.writer.commit()
+        result = exporter.build_suggestions()
+        self.assertEqual(result[("popular_tag", "popular_tag")][3], 420000)
+        self.assertEqual(result[("热门标签", "popular_tag")][3], 420000)
+
     def test_old_schemas_export_without_migration_or_writable_connections(self):
         self.writer.execute("ALTER TABLE tags DROP COLUMN completion_authoritative")
         self.writer.execute("INSERT INTO sync_status VALUES ('sample', 'success', NULL)")

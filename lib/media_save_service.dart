@@ -113,6 +113,7 @@ Future<MediaSaveResult> saveMediaResource(
         uri,
         cancelToken: cancelToken,
         timeout: const Duration(minutes: 10),
+        channel: NetworkTrafficChannel.media,
       );
       if (response.statusCode != 200) {
         await response.stream.listen(null).cancel();

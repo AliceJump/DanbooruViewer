@@ -43,9 +43,10 @@ overflow. Flutter 3.38.9 remains the project runtime.
 | `GalleryRequestFeedback` | Recoverable request errors next to the retained gallery |
 | `GalleryGrid` | Shared lazy image grid and optional pull-to-refresh |
 | `GalleryEmptyState` | Scrollable loading, empty and failed states with an optional action |
+| `FloatingSuggestionsField` | OverlayPortal-anchored floating completion list sharing `TextFieldTapRegion` without nested header scrollables |
 | `PostThumbnailTile` | Pointer/keyboard interaction and selection semantics, including missing previews |
 
-At available widths below 1000 logical pixels (after horizontal safe-area
+At available widths below 840 logical pixels (after horizontal safe-area
 insets), search starts above the gallery with compact
 padding and a single-line results toolbar. Its height is bounded and it can
 scroll independently when the keyboard or large system text leaves little room.
@@ -69,10 +70,23 @@ focuses it. Hidden controls are excluded from pointer, keyboard and accessibilit
 interaction. Reduced-motion preferences disable the transition; accessible
 navigation keeps automatic hiding off and retains the explicit toggle.
 
-At 1000 pixels and wider, a 320-pixel sidebar holds
+At 840 pixels and wider, a 304-pixel sidebar holds
 search and filters beside the gallery. The gallery uses its remaining width to
 choose columns. Its header and error area share a bounded scrollable region so
 short windows keep a visible image grid.
+
+Post detail pages use a unified `CustomScrollView` in portrait so aspect-ratio
+media (`30%`–`68%` viewport height) scrolls naturally with Booru 5-category
+semantic tag chips (WCAG AA+ `>= 4.5:1` contrast in light and dark themes),
+without per-chip overflow buttons. Single-tapping a tag opens a standalone
+search (preventing accidental Danbooru anonymous 2-tag `HTTP 422` collisions),
+while long-press, secondary click, or keyboard context-menu (`ContextMenu` /
+`Shift+F10`) opens the full tag sheet (`单独搜索` / `加入当前搜索` / copy /
+favorite / block). Tag display localization defaults to `中文 → 日文 → 英文`
+(`zhThenJa`) and is configurable in Settings. Full-screen media supports
+horizontal `PageView` swiping (locked while zoomed in), tap-to-toggle chrome,
+and stationary long-press action menus (with Android hold-and-drag >12px for
+cross-app drag).
 
 Long removable tags have a bounded single-line label. Activating the chip opens
 a scrollable, selectable full value. This supports keyboard and touch users as

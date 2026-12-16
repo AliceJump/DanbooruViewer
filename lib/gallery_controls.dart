@@ -1,4 +1,123 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+
+/// Anchors a floating suggestion panel in the nearest [Overlay] right below
+/// [field], sharing [tapRegionGroupId] so pointer interaction with suggestions
+/// never unfocuses the text editor or nests inside header scrollables.
+class FloatingSuggestionsField extends StatefulWidget {
+  const FloatingSuggestionsField({
+    super.key,
+    required this.field,
+    required this.suggestions,
+    required this.tapRegionGroupId,
+    this.maxPanelHeight = 220,
+  });
+
+  final Widget field;
+  final Widget? suggestions;
+  final Object tapRegionGroupId;
+  final double maxPanelHeight;
+
+  @override
+  State<FloatingSuggestionsField> createState() =>
+      _FloatingSuggestionsFieldState();
+}
+
+class _FloatingSuggestionsFieldState extends State<FloatingSuggestionsField> {
+  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _portalController = OverlayPortalController();
+  final GlobalKey _targetKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _ensurePortalShown();
+  }
+
+  void _ensurePortalShown() {
+    if (_portalController.isShowing) return;
+    if (SchedulerBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      _portalController.show();
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_portalController.isShowing) {
+        _portalController.show();
+      }
+    });
+  }
+
+  ({double width, double maxHeight}) _measureOverlayBounds(
+    BuildContext overlayContext,
+  ) {
+    final media = MediaQuery.of(overlayContext);
+    final screenSize = media.size;
+    final bottomInset = media.viewInsets.bottom + media.padding.bottom;
+    final box = _targetKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached || !box.hasSize) {
+      return (
+        width: (screenSize.width - 32).clamp(120.0, 560.0),
+        maxHeight: widget.maxPanelHeight,
+      );
+    }
+    final width = box.size.width.clamp(120.0, screenSize.width);
+    final bottomLeft = box.localToGlobal(Offset(0, box.size.height));
+    final availableBelow = screenSize.height - bottomInset - bottomLeft.dy - 12;
+    final maxHeight = math
+        .min(widget.maxPanelHeight, math.max(96.0, availableBelow))
+        .toDouble();
+    return (width: width, maxHeight: maxHeight);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return OverlayPortal(
+      controller: _portalController,
+      overlayChildBuilder: (overlayContext) {
+        final content = widget.suggestions;
+        if (content == null) return const SizedBox.shrink();
+        final bounds = _measureOverlayBounds(overlayContext);
+        return Positioned(
+          left: 0,
+          top: 0,
+          child: CompositedTransformFollower(
+            link: _layerLink,
+            showWhenUnlinked: false,
+            targetAnchor: Alignment.bottomLeft,
+            followerAnchor: Alignment.topLeft,
+            offset: const Offset(0, 4),
+            child: TextFieldTapRegion(
+              groupId: widget.tapRegionGroupId,
+              child: Material(
+                elevation: 6,
+                shadowColor: Colors.black26,
+                borderRadius: BorderRadius.circular(12),
+                clipBehavior: Clip.antiAlias,
+                color: Theme.of(overlayContext).colorScheme.surface,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: bounds.width,
+                    maxWidth: bounds.width,
+                    maxHeight: bounds.maxHeight,
+                  ),
+                  child: content,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      child: CompositedTransformTarget(
+        key: _targetKey,
+        link: _layerLink,
+        child: widget.field,
+      ),
+    );
+  }
+}
 
 /// Keeps search state mounted while returning its space to the gallery.
 class GalleryChromeRegion extends StatelessWidget {
@@ -38,7 +157,7 @@ class GalleryChromeRegion extends StatelessWidget {
 }
 
 /// Search stays independent from the completion engine and gallery requests.
-class GallerySearchPanel extends StatelessWidget {
+class GallerySearchPanel extends StatefulWidget {
   const GallerySearchPanel({
     super.key,
     required this.controller,
@@ -49,6 +168,7 @@ class GallerySearchPanel extends StatelessWidget {
     required this.onSubmitted,
     required this.onClear,
     required this.hasQuery,
+    this.siteSelector,
     this.suggestions,
     this.expanded = false,
   });
@@ -61,76 +181,96 @@ class GallerySearchPanel extends StatelessWidget {
   final ValueChanged<String> onSubmitted;
   final VoidCallback onClear;
   final bool hasQuery;
+  final Widget? siteSelector;
   final Widget? suggestions;
   final bool expanded;
+
+  @override
+  State<GallerySearchPanel> createState() => _GallerySearchPanelState();
+}
+
+class _GallerySearchPanelState extends State<GallerySearchPanel> {
+  final Object _tapRegionGroup = Object();
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return TextFieldTapRegion(
+      groupId: _tapRegionGroup,
       child: Padding(
-        padding: expanded
+        padding: widget.expanded
             ? const EdgeInsets.all(16)
             : const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (expanded) ...[
+            if (widget.expanded) ...[
               Text('探索作品', style: theme.textTheme.headlineSmall),
               const SizedBox(height: 8),
               Text(
-                '从一个标签开始，找到喜欢的作品。',
+                '切换图源或从一个标签开始，找到喜欢的作品。',
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 16),
+              if (widget.siteSelector != null) ...[
+                Text('图源站点', style: theme.textTheme.labelLarge),
+                const SizedBox(height: 4),
+                widget.siteSelector!,
+                const SizedBox(height: 12),
+              ],
             ],
-            TextField(
-              controller: controller,
-              focusNode: focusNode,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                labelText: '搜索...',
-                hintText: '标签、角色或作品名',
-                suffixIcon: IconButton(
-                  tooltip: '搜索作品',
-                  icon: const Icon(Icons.search),
-                  onPressed: onSearch,
+            FloatingSuggestionsField(
+              tapRegionGroupId: _tapRegionGroup,
+              suggestions: widget.suggestions,
+              field: TextField(
+                controller: widget.controller,
+                focusNode: widget.focusNode,
+                groupId: _tapRegionGroup,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  labelText: '搜索...',
+                  hintText: '标签、角色或作品名',
+                  suffixIcon: IconButton(
+                    tooltip: '搜索作品',
+                    icon: const Icon(Icons.search),
+                    onPressed: widget.onSearch,
+                  ),
                 ),
+                onTapOutside: (_) => widget.focusNode.unfocus(),
+                onSubmitted: widget.onSubmitted,
               ),
-              onTapOutside: (_) => focusNode.unfocus(),
-              onSubmitted: onSubmitted,
             ),
-            if (suggestions != null) ...[
-              const SizedBox(height: 8),
-              suggestions!,
-            ],
-            if (selectedTags.isNotEmpty) ...[
+            if (widget.selectedTags.isNotEmpty) ...[
               const SizedBox(height: 8),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 112),
+                constraints: const BoxConstraints(maxHeight: 96),
                 child: SingleChildScrollView(
                   child: Wrap(
                     spacing: 8,
                     runSpacing: 4,
-                    children: selectedTags,
+                    children: widget.selectedTags,
                   ),
                 ),
               ),
             ],
             const SizedBox(height: 8),
-            if (expanded) ...[
+            if (widget.expanded) ...[
               Text('内容分级', style: theme.textTheme.labelLarge),
               const SizedBox(height: 4),
-              Wrap(spacing: 8, runSpacing: 4, children: filters),
+              Wrap(spacing: 8, runSpacing: 4, children: widget.filters),
             ] else
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    for (final filter in filters)
+                    if (widget.siteSelector != null) ...[
+                      widget.siteSelector!,
+                      const SizedBox(width: 8),
+                    ],
+                    for (final filter in widget.filters)
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: filter,
@@ -138,16 +278,16 @@ class GallerySearchPanel extends StatelessWidget {
                   ],
                 ),
               ),
-            if (hasQuery)
+            if (widget.hasQuery)
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
-                  onPressed: onClear,
+                  onPressed: widget.onClear,
                   icon: const Icon(Icons.clear_all),
                   label: const Text('清空搜索'),
                 ),
               ),
-            if (expanded) ...[
+            if (widget.expanded) ...[
               const SizedBox(height: 24),
               const Divider(),
               const SizedBox(height: 16),
@@ -214,7 +354,7 @@ class GallerySectionHeader extends StatelessWidget {
             onPressed: isLoading ? null : onRefresh,
             icon: const Icon(Icons.refresh),
           ),
-          if (onLoadMore != null)
+          if (!compact && onLoadMore != null)
             IconButton(
               tooltip: '加载更多',
               onPressed: onLoadMore,

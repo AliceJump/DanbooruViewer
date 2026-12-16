@@ -758,7 +758,7 @@ void main() {
     await _pumpWorkbench(
       tester,
       (_) async => _posts(count: 100),
-      size: const Size(980, 812),
+      size: const Size(820, 812),
       safePadding: const EdgeInsets.symmetric(horizontal: 12),
     );
     await tester.tap(find.byTooltip('收起搜索与筛选'));
@@ -766,8 +766,8 @@ void main() {
     expect(find.byType(TextField).hitTestable(), findsNothing);
 
     // The window reaches the desktop breakpoint, but its safe content width
-    // is still 976: search, toolbar, and shortcuts must all stay in agreement.
-    tester.view.physicalSize = const Size(1000, 812);
+    // is still 816: search, toolbar, and shortcuts must all stay in agreement.
+    tester.view.physicalSize = const Size(840, 812);
     await tester.pumpAndSettle();
     expect(find.byTooltip('展开搜索与筛选').hitTestable(), findsOneWidget);
     await tester.tap(find.byTooltip('展开搜索与筛选'));

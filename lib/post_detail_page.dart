@@ -1,13 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import 'app_theme.dart';
+import 'booru_site.dart';
 import 'completion_normalization.dart';
 import 'completion_service.dart';
 import 'favorites_manager.dart';
@@ -20,6 +22,7 @@ import 'post.dart';
 import 'post_filter.dart';
 import 'tag_blocklist.dart';
 import 'tag_blocklist_page.dart';
+import 'tag_display_preferences.dart';
 import 'ugoira_utils.dart';
 import 'video_controls.dart';
 
@@ -53,6 +56,8 @@ class PostDetailPage extends StatefulWidget {
   final VideoPlayerController Function(Uri)? videoControllerFactory;
   final TagBlocklist? blocklist;
   final FavoritesManager? favoritesManager;
+  final BooruSite site;
+  final List<String> activeSearchTags;
 
   const PostDetailPage({
     super.key,
@@ -65,6 +70,8 @@ class PostDetailPage extends StatefulWidget {
     this.videoControllerFactory,
     this.blocklist,
     this.favoritesManager,
+    this.site = BooruSite.danbooru,
+    this.activeSearchTags = const [],
   });
 
   @override
@@ -79,6 +86,8 @@ Future<Object?> openPostDetailPage({
   Map<String, int> completionCategoryByValue = const {},
   CompletionService? completionService,
   TagBlocklist? blocklist,
+  BooruSite site = BooruSite.danbooru,
+  List<String> activeSearchTags = const [],
 }) {
   final store = blocklist ?? TagBlocklistScope.of(context);
   if (initialIndex >= 0 && initialIndex < posts.length) {
@@ -101,6 +110,8 @@ Future<Object?> openPostDetailPage({
         completionCategoryByValue: completionCategoryByValue,
         completionService: completionService,
         blocklist: store,
+        site: site,
+        activeSearchTags: activeSearchTags,
       ),
     ),
   );
@@ -110,6 +121,10 @@ class _PostDetailPageState extends State<PostDetailPage>
     with WidgetsBindingObserver {
   late PageController _pageController;
   late int _currentIndex;
+  GlobalKey _pagerKey = GlobalKey();
+  bool? _lastIsLandscape;
+  bool _hoveringMedia = false;
+  bool _pagerArrowsFocused = false;
   final Map<int, String> _commentaryByPostId = {};
   final Map<int, Future<String?>> _commentaryRequests = {};
   final _commentaryCancel = NetworkCancelToken();
@@ -125,7 +140,7 @@ class _PostDetailPageState extends State<PostDetailPage>
   final Set<String> _requestedMetadata = {};
 
   FavoritesManager get _favoritesManager =>
-      widget.favoritesManager ?? FavoritesManager();
+      widget.favoritesManager ?? FavoritesManager.forSite(widget.site);
   Post? get _currentPost => _posts.elementAtOrNull(_currentIndex);
   bool _isFavorite = false;
   bool _favoriteWritePending = false;
@@ -197,6 +212,7 @@ class _PostDetailPageState extends State<PostDetailPage>
       if (changed) _isFavorite = false;
       if (pagesChanged) {
         _pagerGeneration++;
+        _pagerKey = GlobalKey();
         _pageController.dispose();
         _pageController = PageController(initialPage: _currentIndex);
       }
@@ -295,6 +311,61 @@ class _PostDetailPageState extends State<PostDetailPage>
     return null;
   }
 
+  ({
+    String? artist,
+    String? copyright,
+    String? character,
+    String? general,
+    String? meta,
+  })
+  _resolvedTagSections(Post post) {
+    final hasExplicitCategories = [
+      post.tagStringArtist,
+      post.tagStringCopyright,
+      post.tagStringCharacter,
+      post.tagStringGeneral,
+      post.tagStringMeta,
+    ].any((value) => value != null && value.trim().isNotEmpty);
+    if (hasExplicitCategories || post.tagString.trim().isEmpty) {
+      return (
+        artist: post.tagStringArtist,
+        copyright: post.tagStringCopyright,
+        character: post.tagStringCharacter,
+        general: post.tagStringGeneral,
+        meta: post.tagStringMeta,
+      );
+    }
+    final artist = <String>[];
+    final copyright = <String>[];
+    final character = <String>[];
+    final general = <String>[];
+    final meta = <String>[];
+    for (final tag in post.tagString.trim().split(RegExp(r'\s+'))) {
+      if (tag.isEmpty) continue;
+      switch (_categoryForTag(tag)) {
+        case 1:
+          artist.add(tag);
+        case 3:
+          copyright.add(tag);
+        case 4:
+          character.add(tag);
+        case 5 || 6:
+          meta.add(tag);
+        default:
+          general.add(tag);
+      }
+    }
+    String? joinOrNull(List<String> items) =>
+        items.isEmpty ? null : items.join(' ');
+    return (
+      artist: joinOrNull(artist),
+      copyright: joinOrNull(copyright),
+      character: joinOrNull(character),
+      general: joinOrNull(general),
+      meta: joinOrNull(meta),
+    );
+  }
+
   Future<void> _checkFavoriteStatus() async {
     final currentPost = _currentPost;
     if (currentPost == null) return;
@@ -357,7 +428,6 @@ class _PostDetailPageState extends State<PostDetailPage>
     _video.pause();
     await _video.setSource(null);
     if (!mounted) return;
-    // Rules can change while an old decoder is still finishing disposal.
     final visibleIndex = _posts.indexWhere((post) => post.id == postId);
     if (visibleIndex < 0) {
       _openingFullScreen = false;
@@ -388,9 +458,8 @@ class _PostDetailPageState extends State<PostDetailPage>
       if (_pageController.hasClients) {
         _pageController.jumpToPage(resultIndex);
       } else {
-        // A rule update may have restored the pager, but its first frame has
-        // not attached yet. Preserve the returned ID before that frame.
         _pagerGeneration++;
+        _pagerKey = GlobalKey();
         _pageController.dispose();
         _pageController = PageController(initialPage: resultIndex);
         _onPageChanged(resultIndex);
@@ -568,23 +637,19 @@ class _PostDetailPageState extends State<PostDetailPage>
     );
   }
 
-  Future<void> _copyTag(String tag) async {
+  Future<void> _copyText(String value, String message) async {
     try {
-      await Clipboard.setData(ClipboardData(text: tag));
-      _showMessage('已复制标签: $tag');
+      await Clipboard.setData(ClipboardData(text: value));
+      _showMessage(message);
     } catch (_) {
       _showMessage('无法写入剪贴板，请稍后重试。');
     }
   }
 
-  Future<void> _copyLink(String url, String label) async {
-    try {
-      await Clipboard.setData(ClipboardData(text: url));
-      _showMessage('已复制$label');
-    } catch (_) {
-      _showMessage('无法写入剪贴板，请稍后重试。');
-    }
-  }
+  Future<void> _copyTag(String tag) => _copyText(tag, '已复制标签: $tag');
+
+  Future<void> _copyLink(String url, String label) =>
+      _copyText(url, '已复制$label');
 
   Future<void> _sharePost(Post post) async {
     if (!mounted || !_posts.any((visible) => visible.id == post.id)) return;
@@ -602,7 +667,7 @@ class _PostDetailPageState extends State<PostDetailPage>
       final box = context.findRenderObject() as RenderBox?;
       await Share.share(
         text,
-        subject: 'Danbooru Post #${post.id}',
+        subject: '${widget.site.displayName} Post #${post.id}',
         sharePositionOrigin: box == null
             ? null
             : box.localToGlobal(Offset.zero) & box.size,
@@ -619,6 +684,9 @@ class _PostDetailPageState extends State<PostDetailPage>
   }
 
   Future<String?> _postIntro(Post post) {
+    if (!widget.site.supportsArtistCommentary) {
+      return Future.value(_fallbackPostIntro(post));
+    }
     final cached = _commentaryByPostId[post.id];
     if (cached != null) return Future.value(cached.isEmpty ? null : cached);
     final pending = _commentaryRequests[post.id];
@@ -657,7 +725,8 @@ class _PostDetailPageState extends State<PostDetailPage>
   }
 
   Future<void> _prefetchCommentary(Post post) async {
-    if (_commentaryByPostId.containsKey(post.id) ||
+    if (!widget.site.supportsArtistCommentary ||
+        _commentaryByPostId.containsKey(post.id) ||
         _commentaryRequests.length >= 2) {
       return;
     }
@@ -717,43 +786,80 @@ class _PostDetailPageState extends State<PostDetailPage>
   }
 
   String? _fallbackPostIntro(Post post) {
+    final sections = _resolvedTagSections(post);
     final lines = [
-      if (post.tagStringArtist?.trim().isNotEmpty == true)
-        '作者: ${post.tagStringArtist}',
-      if (post.tagStringCopyright?.trim().isNotEmpty == true)
-        '版权: ${post.tagStringCopyright}',
-      if (post.tagStringCharacter?.trim().isNotEmpty == true)
-        '角色: ${post.tagStringCharacter}',
+      if (sections.artist?.trim().isNotEmpty == true) '作者: ${sections.artist}',
+      if (sections.copyright?.trim().isNotEmpty == true)
+        '版权: ${sections.copyright}',
+      if (sections.character?.trim().isNotEmpty == true)
+        '角色: ${sections.character}',
       if (post.rating.trim().isNotEmpty) 'Rating: ${post.rating}',
     ];
     if (lines.isEmpty) return null;
     return lines.join('\n');
   }
 
-  Widget _buildTagSection(String title, String? tags, BuildContext context) {
+  String _displayLabelForTag(String tag, TagDisplayMode mode) {
+    final key = normalizeCompletionKey(tag);
+    final info = _completionMetadata[key];
+    if (info != null) {
+      return info.resolveLabel(tag, mode);
+    }
+    if (mode == TagDisplayMode.englishOnly) return tag;
+    final cached = widget.completionDisplayByValue[key];
+    if (cached != null && cached.trim().isNotEmpty) {
+      return CompletionTagInfo(label: cached).resolveLabel(tag, mode);
+    }
+    return tag;
+  }
+
+  Widget _buildTagSection(
+    String title,
+    int sectionCategory,
+    String? tags,
+    BuildContext context,
+    TagDisplayMode displayMode,
+  ) {
     if (tags == null || tags.trim().isEmpty) {
       return const SizedBox.shrink();
     }
 
     final tagList = tags.trim().split(RegExp(r'\s+'));
+    final headerPalette = AppTheme.categoryPalette(context, sectionCategory);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: headerPalette.foreground,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                title,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: headerPalette.foreground,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
-            runSpacing: 6,
+            runSpacing: 8,
             children: tagList.map((tag) {
-              final displayLabel = _displayLabelForTag(tag);
+              final category = _categoryForTag(tag) ?? sectionCategory;
+              final palette = AppTheme.categoryPalette(context, category);
+              final displayLabel = _displayLabelForTag(tag, displayMode);
               return ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: (MediaQuery.sizeOf(context).width - 32).clamp(
@@ -761,34 +867,60 @@ class _PostDetailPageState extends State<PostDetailPage>
                     360,
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: GestureDetector(
-                        onLongPress: () => _showTagMenu(context, tag),
-                        child: Tooltip(
-                          message: tag,
-                          child: InputChip(
-                            label: Text(
-                              displayLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                child: CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(LogicalKeyboardKey.contextMenu): () =>
+                        _showTagMenu(context, tag, category: category),
+                    const SingleActivator(
+                      LogicalKeyboardKey.f10,
+                      shift: true,
+                    ): () =>
+                        _showTagMenu(context, tag, category: category),
+                  },
+                  child: GestureDetector(
+                    onLongPress: () =>
+                        _showTagMenu(context, tag, category: category),
+                    onSecondaryTap: () =>
+                        _showTagMenu(context, tag, category: category),
+                    child: Tooltip(
+                      triggerMode: TooltipTriggerMode.manual,
+                      message: displayLabel == tag
+                          ? '$tag（长按更多操作）'
+                          : '$displayLabel · $tag（长按更多操作）',
+                      child: InputChip(
+                        key: ValueKey('post_tag_chip_$tag'),
+                        backgroundColor: palette.background,
+                        side: BorderSide(color: palette.border, width: 0.8),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 4,
+                        ),
+                        label: Text(
+                          displayLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.foreground,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        onPressed: () => Navigator.pop(
+                          context,
+                          SearchChip(
+                            label: _displayLabelForTag(
+                              tag,
+                              TagDisplayMode.zhThenJa,
                             ),
-                            onPressed: () => Navigator.pop(
-                              context,
-                              SearchChip(label: displayLabel, queryValue: tag),
-                            ),
+                            queryValue: tag,
+                            category: category,
+                            append: false,
                           ),
                         ),
                       ),
                     ),
-                    IconButton(
-                      tooltip: '标签操作 $tag',
-                      icon: const Icon(Icons.more_horiz),
-                      onPressed: () => _showTagMenu(context, tag),
-                    ),
-                  ],
+                  ),
                 ),
               );
             }).toList(),
@@ -798,15 +930,42 @@ class _PostDetailPageState extends State<PostDetailPage>
     );
   }
 
-  String _displayLabelForTag(String tag) {
-    final key = normalizeCompletionKey(tag);
-    return _completionMetadata[key]?.label ??
-        widget.completionDisplayByValue[key] ??
-        tag;
-  }
-
-  void _showTagMenu(BuildContext context, String tag) {
+  void _showTagMenu(BuildContext context, String tag, {int? category}) {
     _video.pause();
+    final resolvedCategory = category ?? _categoryForTag(tag);
+    final palette = AppTheme.categoryPalette(context, resolvedCategory);
+    final displayMode = TagDisplayScope.readOf(context).mode;
+    final localizedLabel = _displayLabelForTag(
+      tag,
+      displayMode == TagDisplayMode.bilingual
+          ? TagDisplayMode.zhThenJa
+          : displayMode,
+    );
+    final hasDistinctLocalized =
+        normalizeCompletionKey(localizedLabel.trim()) !=
+        normalizeCompletionKey(tag.trim());
+    final key = normalizeCompletionKey(tag);
+    final postCount = _completionMetadata[key]?.postCount;
+    final countText = postCount != null
+        ? formatCompletionPostCount(postCount)
+        : null;
+
+    final normalizedActive = widget.activeSearchTags
+        .expand((item) => item.trim().split(RegExp(r'\s+')))
+        .map(normalizeCompletionKey)
+        .where((item) => item.isNotEmpty)
+        .toSet();
+    final alreadyInSearch = normalizedActive.contains(key);
+    final exceedsDanbooruLimit =
+        widget.site == BooruSite.danbooru &&
+        !alreadyInSearch &&
+        normalizedActive.length >= 2;
+    final canAppendSearch = !alreadyInSearch && !exceedsDanbooruLimit;
+
+    final isFavFuture = _favoritesManager
+        .isTagFavorite(tag)
+        .catchError((_) => false);
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -820,38 +979,134 @@ class _PostDetailPageState extends State<PostDetailPage>
             padding: const EdgeInsets.all(16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.background,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: palette.border, width: 0.8),
+                      ),
+                      child: Text(
+                        palette.displayName,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: palette.foreground,
+                        ),
+                      ),
+                    ),
+                    if (countText != null) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        countText,
+                        style: Theme.of(menuContext).textTheme.bodySmall,
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 8),
                 SelectableText(
-                  tag,
+                  hasDistinctLocalized ? localizedLabel : tag,
                   style: Theme.of(menuContext).textTheme.titleMedium,
                 ),
+                if (hasDistinctLocalized) ...[
+                  const SizedBox(height: 2),
+                  SelectableText(
+                    tag,
+                    style: Theme.of(menuContext).textTheme.bodySmall,
+                  ),
+                ],
                 const SizedBox(height: 12),
                 ListTile(
+                  contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.search),
-                  title: const Text('搜索此标签'),
+                  title: const Text('单独搜索此标签'),
+                  subtitle: const Text('开启新搜索，替换当前已选标签'),
                   onTap: () {
                     final navigator = Navigator.of(menuContext);
                     navigator.pop();
-                    navigator.pop(tag);
+                    navigator.pop(
+                      SearchChip(
+                        label: localizedLabel,
+                        queryValue: tag,
+                        category: resolvedCategory,
+                        append: false,
+                      ),
+                    );
                   },
                 ),
                 ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.playlist_add),
+                  title: const Text('加入当前搜索'),
+                  subtitle: Text(
+                    alreadyInSearch
+                        ? '已在当前搜索条件中'
+                        : exceedsDanbooruLimit
+                        ? 'Danbooru 匿名搜索最多同时组合 2 个标签'
+                        : '保留现有搜索标签并叠加筛选',
+                  ),
+                  enabled: canAppendSearch,
+                  onTap: !canAppendSearch
+                      ? null
+                      : () {
+                          final navigator = Navigator.of(menuContext);
+                          navigator.pop();
+                          navigator.pop(
+                            SearchChip(
+                              label: localizedLabel,
+                              queryValue: tag,
+                              category: resolvedCategory,
+                              append: true,
+                            ),
+                          );
+                        },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.copy),
                   title: const Text('复制标签'),
+                  subtitle: hasDistinctLocalized ? Text(tag) : null,
+                  trailing: hasDistinctLocalized
+                      ? TextButton(
+                          onPressed: () {
+                            Navigator.pop(menuContext);
+                            _copyText(localizedLabel, '已复制译名: $localizedLabel');
+                          },
+                          child: const Text('复制译名'),
+                        )
+                      : null,
                   onTap: () {
                     Navigator.pop(menuContext);
                     _copyTag(tag);
                   },
                 ),
-                ListTile(
-                  leading: const Icon(Icons.favorite_border),
-                  title: const Text('收藏标签'),
-                  onTap: () {
-                    Navigator.pop(menuContext);
-                    _toggleFavoriteTag(tag);
+                FutureBuilder<bool>(
+                  future: isFavFuture,
+                  builder: (context, snapshot) {
+                    final isFav = snapshot.data == true;
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        isFav ? Icons.favorite : Icons.favorite_border,
+                      ),
+                      title: Text(isFav ? '取消收藏标签' : '收藏标签'),
+                      onTap: () {
+                        Navigator.pop(menuContext);
+                        _toggleFavoriteTag(tag);
+                      },
+                    );
                   },
                 ),
                 ListTile(
+                  contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.block),
                   title: const Text('屏蔽此标签'),
                   enabled: !_blockingTag,
@@ -905,9 +1160,7 @@ class _PostDetailPageState extends State<PostDetailPage>
     return remoteMediaUri(uri.hasScheme ? value : 'https://$value');
   }
 
-  String _postUrl(Post post) {
-    return 'https://danbooru.donmai.us/posts/${post.id}';
-  }
+  String _postUrl(Post post) => widget.site.postWebUrl(post.id);
 
   String? _sourceUrl(Post post) {
     final source = post.source?.trim();
@@ -975,190 +1228,229 @@ class _PostDetailPageState extends State<PostDetailPage>
 
     final naturalHeight = screenSize.width * imageHeight / imageWidth;
     return naturalHeight.clamp(
-      screenSize.height * 0.32,
-      screenSize.height * 0.72,
+      screenSize.height * 0.30,
+      screenSize.height * 0.68,
     );
   }
 
   Widget _buildMediaPager(double height) {
     final generation = _pagerGeneration;
-    return SizedBox(
-      height: height,
-      child: Stack(
-        children: [
-          PageView.builder(
-            key: ValueKey(_pagerGeneration),
-            controller: _pageController,
-            itemCount: _posts.length,
-            onPageChanged: (index) {
-              if (generation == _pagerGeneration) _onPageChanged(index);
-            },
-            itemBuilder: (context, index) {
-              final post = _posts[index];
-              final original = post.fileUrl ?? post.largeFileUrl;
-              final video = original != null && isVideoUrl(original);
-              final source = video || isUgoiraUrl(original)
-                  ? original
-                  : post.largeFileUrl ?? original ?? post.previewFileUrl;
-              final controller = index == _currentIndex
-                  ? _video.controller
-                  : null;
-              final inlineVideo =
-                  supportsInlineVideo || widget.videoControllerFactory != null;
-              Widget media;
-              if (video && controller != null) {
-                media = Center(
-                  child: DanbooruVideoPlayer(
-                    controller: controller,
-                    compact: true,
-                    onOpenFullScreen: () => _openFullScreen(post.id),
-                  ),
-                );
-              } else if (video && inlineVideo && _video.error == null) {
-                media = const Center(child: CircularProgressIndicator());
-              } else if (video) {
-                media = Center(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (inlineVideo && _video.error == null)
-                          const CircularProgressIndicator()
-                        else ...[
-                          Text(
-                            inlineVideo
-                                ? '视频加载失败。${formatMediaLoadError(_video.error!)}'
-                                : '当前平台使用外部播放器播放视频。',
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.center,
-                            children: [
-                              if (inlineVideo)
-                                TextButton(
-                                  onPressed: () {
-                                    if (_currentPost?.id == post.id) {
-                                      _loadMediaForIndex(_currentIndex);
-                                    }
-                                  },
-                                  child: const Text('重试'),
+    final showArrows = _hoveringMedia || _pagerArrowsFocused;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hoveringMedia = true),
+      onExit: (_) => setState(() => _hoveringMedia = false),
+      child: SizedBox(
+        height: height,
+        child: Stack(
+          children: [
+            PageView.builder(
+              key: _pagerKey,
+              controller: _pageController,
+              itemCount: _posts.length,
+              onPageChanged: (index) {
+                if (generation == _pagerGeneration) _onPageChanged(index);
+              },
+              itemBuilder: (context, index) {
+                final post = _posts[index];
+                final original = post.fileUrl ?? post.largeFileUrl;
+                final video = original != null && isVideoUrl(original);
+                final source = video || isUgoiraUrl(original)
+                    ? original
+                    : post.largeFileUrl ?? original ?? post.previewFileUrl;
+                final controller = index == _currentIndex
+                    ? _video.controller
+                    : null;
+                final inlineVideo =
+                    supportsInlineVideo ||
+                    widget.videoControllerFactory != null;
+                Widget media;
+                if (video && controller != null) {
+                  media = Center(
+                    child: DanbooruVideoPlayer(
+                      controller: controller,
+                      compact: true,
+                      onOpenFullScreen: () => _openFullScreen(post.id),
+                    ),
+                  );
+                } else if (video && inlineVideo && _video.error == null) {
+                  media = const Center(child: CircularProgressIndicator());
+                } else if (video) {
+                  media = Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (inlineVideo && _video.error == null)
+                            const CircularProgressIndicator()
+                          else ...[
+                            Text(
+                              inlineVideo
+                                  ? '视频加载失败。${formatMediaLoadError(_video.error!)}'
+                                  : '当前平台使用外部播放器播放视频。',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                if (inlineVideo)
+                                  TextButton(
+                                    onPressed: () {
+                                      if (_currentPost?.id == post.id) {
+                                        _loadMediaForIndex(_currentIndex);
+                                      }
+                                    },
+                                    child: const Text('重试'),
+                                  ),
+                                OutlinedButton.icon(
+                                  onPressed: () => _openPostExternally(post.id),
+                                  icon: const Icon(Icons.open_in_new),
+                                  label: const Text('外部播放'),
                                 ),
-                              OutlinedButton.icon(
-                                onPressed: () => _openPostExternally(post.id),
-                                icon: const Icon(Icons.open_in_new),
-                                label: const Text('外部播放'),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                } else if (source == null) {
+                  media = const Center(
+                    child: Icon(
+                      Icons.image_not_supported_outlined,
+                      semanticLabel: '作品没有可显示的媒体',
+                    ),
+                  );
+                } else {
+                  media = Hero(
+                    tag: 'post_${post.id}',
+                    child: CachedMediaImage(
+                      imageUrl: source,
+                      previewUrl: post.previewFileUrl,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stack) => Center(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                formatMediaLoadError(error),
+                                textAlign: TextAlign.center,
+                              ),
+                              TextButton(
+                                onPressed: () => _openFullScreen(post.id),
+                                child: const Text('打开并重试'),
                               ),
                             ],
                           ),
-                        ],
-                      ],
+                        ),
+                      ),
                     ),
-                  ),
+                  );
+                }
+                if (source != null) {
+                  media = TimedMediaHoldGesture(
+                    media: original ?? source,
+                    canInteract: () => mounted && _currentPost?.id == post.id,
+                    child: media,
+                  );
+                }
+                if (video) return media;
+                return GestureDetector(
+                  onTap: source == null ? null : () => _openFullScreen(post.id),
+                  child: media,
                 );
-              } else if (source == null) {
-                media = const Center(
-                  child: Icon(
-                    Icons.image_not_supported_outlined,
-                    semanticLabel: '作品没有可显示的媒体',
-                  ),
-                );
-              } else {
-                media = Hero(
-                  tag: 'post_${post.id}',
-                  child: CachedMediaImage(
-                    imageUrl: source,
-                    previewUrl: post.previewFileUrl,
-                    fit: BoxFit.contain,
-                    errorBuilder: (context, error, stack) => Center(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              formatMediaLoadError(error),
-                              textAlign: TextAlign.center,
-                            ),
-                            TextButton(
-                              onPressed: () => _openFullScreen(post.id),
-                              child: const Text('打开并重试'),
-                            ),
-                          ],
+              },
+            ),
+            if (_posts.length > 1) ...[
+              Positioned(
+                left: 8,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: Focus(
+                    onFocusChange: (focused) =>
+                        setState(() => _pagerArrowsFocused = focused),
+                    child: IgnorePointer(
+                      ignoring: !showArrows,
+                      child: AnimatedOpacity(
+                        opacity: showArrows ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 140),
+                        child: IconButton.filledTonal(
+                          tooltip: '上一张 (←)',
+                          onPressed: _currentIndex == 0
+                              ? null
+                              : () => _movePage(-1),
+                          icon: const Icon(Icons.chevron_left),
                         ),
                       ),
                     ),
                   ),
-                );
-              }
-              if (source != null) {
-                media = TimedMediaHoldGesture(
-                  media: original ?? source,
-                  canInteract: () => mounted && _currentPost?.id == post.id,
-                  child: media,
-                );
-              }
-              return GestureDetector(
-                onTap: source == null ? null : () => _openFullScreen(post.id),
-                child: media,
-              );
-            },
-          ),
-          if (_posts.length > 1) ...[
-            Positioned(
-              left: 0,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: IconButton.filledTonal(
-                  tooltip: '上一张 (←)',
-                  onPressed: _currentIndex == 0 ? null : () => _movePage(-1),
-                  icon: const Icon(Icons.chevron_left),
                 ),
               ),
-            ),
-            Positioned(
-              right: 0,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: IconButton.filledTonal(
-                  tooltip: '下一张 (→)',
-                  onPressed: _currentIndex + 1 >= _posts.length
-                      ? null
-                      : () => _movePage(1),
-                  icon: const Icon(Icons.chevron_right),
+              Positioned(
+                right: 8,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: Focus(
+                    onFocusChange: (focused) =>
+                        setState(() => _pagerArrowsFocused = focused),
+                    child: IgnorePointer(
+                      ignoring: !showArrows,
+                      child: AnimatedOpacity(
+                        opacity: showArrows ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 140),
+                        child: IconButton.filledTonal(
+                          tooltip: '下一张 (→)',
+                          onPressed: _currentIndex + 1 >= _posts.length
+                              ? null
+                              : () => _movePage(1),
+                          icon: const Icon(Icons.chevron_right),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildInfoPanel(Post post) {
-    return ListView(
-      padding: const EdgeInsets.only(top: 16, bottom: 24),
-      children: [
-        TagBlocklistStatus(
-          hiddenCount: widget.posts.length - _posts.length,
-          blocklist: _blocklist,
+  List<Widget> _buildInfoItems(Post post, TagDisplayMode displayMode) {
+    final sections = _resolvedTagSections(post);
+    return [
+      TagBlocklistStatus(
+        hiddenCount: widget.posts.length - _posts.length,
+        blocklist: _blocklist,
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            Text('作品信息', style: Theme.of(context).textTheme.titleMedium),
+            Text('单击标签搜索 · 长按更多', style: Theme.of(context).textTheme.bodySmall),
+          ],
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Text('作品信息', style: Theme.of(context).textTheme.titleMedium),
-        ),
-        _buildLinkButtons(post),
-        _buildTagSection('作者', post.tagStringArtist, context),
-        _buildTagSection('版权', post.tagStringCopyright, context),
-        _buildTagSection('角色', post.tagStringCharacter, context),
-        _buildTagSection('普通', post.tagStringGeneral, context),
-      ],
-    );
+      ),
+      _buildLinkButtons(post),
+      _buildTagSection('作者', 1, sections.artist, context, displayMode),
+      _buildTagSection('版权', 3, sections.copyright, context, displayMode),
+      _buildTagSection('角色', 4, sections.character, context, displayMode),
+      _buildTagSection('普通', 0, sections.general, context, displayMode),
+      _buildTagSection('元数据', 5, sections.meta, context, displayMode),
+    ];
   }
 
   void _savePost(int postId) {
@@ -1190,98 +1482,127 @@ class _PostDetailPageState extends State<PostDetailPage>
     final orientation = MediaQuery.orientationOf(context);
     final screenSize = MediaQuery.sizeOf(context);
     final isLandscape = orientation == Orientation.landscape;
+    if (_lastIsLandscape != null && _lastIsLandscape != isLandscape) {
+      _pageController.dispose();
+      _pageController = PageController(initialPage: _currentIndex);
+    }
+    _lastIsLandscape = isLandscape;
+    final displayPrefs = TagDisplayScope.of(context);
 
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-            _movePage(-1),
-        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-            _movePage(1),
-        const SingleActivator(LogicalKeyboardKey.escape): () =>
-            Navigator.maybePop(context),
-      },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-          appBar: AppBar(
-            title: Text(
-              'Post #${currentPostForTags.id}',
-              overflow: TextOverflow.ellipsis,
-            ),
-            actions: [
-              if (screenSize.width >= 360)
-                IconButton(
-                  icon: const Icon(Icons.download_outlined),
-                  tooltip: '保存原图或视频',
-                  onPressed:
-                      currentPostForTags.fileUrl == null &&
-                          currentPostForTags.largeFileUrl == null
-                      ? null
-                      : () => _savePost(currentPostForTags.id),
+    return AnimatedBuilder(
+      animation: displayPrefs,
+      builder: (context, _) {
+        final displayMode = displayPrefs.mode;
+        final infoItems = _buildInfoItems(currentPostForTags, displayMode);
+        return CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+                _movePage(-1),
+            const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+                _movePage(1),
+            const SingleActivator(LogicalKeyboardKey.escape): () =>
+                Navigator.maybePop(context),
+          },
+          child: Focus(
+            autofocus: true,
+            child: Scaffold(
+              appBar: AppBar(
+                title: Text(
+                  'Post #${currentPostForTags.id}',
+                  overflow: TextOverflow.ellipsis,
                 ),
-              IconButton(
-                icon: Icon(
-                  _isFavorite ? Icons.favorite : Icons.favorite_border,
-                  color: _isFavorite
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
-                ),
-                onPressed: _favoriteWritePending
-                    ? null
-                    : () => _toggleFavorite(currentPostForTags.id),
-                tooltip: _isFavorite ? '取消收藏' : '收藏',
-              ),
-              if (screenSize.width >= 360)
-                IconButton(
-                  icon: const Icon(Icons.share),
-                  onPressed: () => _sharePost(currentPostForTags),
-                  tooltip: '分享',
-                ),
-              if (screenSize.width < 360)
-                PopupMenuButton<String>(
-                  tooltip: '更多操作',
-                  onSelected: (action) {
-                    if (action == 'save') _savePost(currentPostForTags.id);
-                    if (action == 'share') _sharePost(currentPostForTags);
-                  },
-                  itemBuilder: (context) => [
-                    PopupMenuItem(
-                      value: 'save',
-                      enabled:
-                          currentPostForTags.fileUrl != null ||
-                          currentPostForTags.largeFileUrl != null,
-                      child: const Text('保存原图或视频'),
+                actions: [
+                  if (screenSize.width >= 360)
+                    IconButton(
+                      icon: const Icon(Icons.download_outlined),
+                      tooltip: '保存原图或视频',
+                      onPressed:
+                          currentPostForTags.fileUrl == null &&
+                              currentPostForTags.largeFileUrl == null
+                          ? null
+                          : () => _savePost(currentPostForTags.id),
                     ),
-                    const PopupMenuItem(value: 'share', child: Text('分享')),
-                  ],
-                ),
-            ],
-          ),
-          body: SafeArea(
-            child: Flex(
-              direction: isLandscape ? Axis.horizontal : Axis.vertical,
-              children: [
-                Expanded(
-                  flex: isLandscape ? 3 : 1,
-                  child: _buildMediaPager(
-                    isLandscape
-                        ? screenSize.height
-                        : _portraitMediaHeight(currentPostForTags, screenSize),
+                  IconButton(
+                    icon: Icon(
+                      _isFavorite ? Icons.favorite : Icons.favorite_border,
+                      color: _isFavorite
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                    ),
+                    onPressed: _favoriteWritePending
+                        ? null
+                        : () => _toggleFavorite(currentPostForTags.id),
+                    tooltip: _isFavorite ? '取消收藏' : '收藏',
                   ),
-                ),
-                if (isLandscape)
-                  const VerticalDivider(width: 1)
-                else
-                  const Divider(height: 1),
-                Expanded(
-                  flex: isLandscape ? 2 : 1,
-                  child: _buildInfoPanel(currentPostForTags),
-                ),
-              ],
+                  if (screenSize.width >= 360)
+                    IconButton(
+                      icon: const Icon(Icons.share),
+                      onPressed: () => _sharePost(currentPostForTags),
+                      tooltip: '分享',
+                    ),
+                  if (screenSize.width < 360)
+                    PopupMenuButton<String>(
+                      tooltip: '更多操作',
+                      onSelected: (action) {
+                        if (action == 'save') _savePost(currentPostForTags.id);
+                        if (action == 'share') _sharePost(currentPostForTags);
+                      },
+                      itemBuilder: (context) => [
+                        PopupMenuItem(
+                          value: 'save',
+                          enabled:
+                              currentPostForTags.fileUrl != null ||
+                              currentPostForTags.largeFileUrl != null,
+                          child: const Text('保存原图或视频'),
+                        ),
+                        const PopupMenuItem(value: 'share', child: Text('分享')),
+                      ],
+                    ),
+                ],
+              ),
+              body: SafeArea(
+                child: isLandscape
+                    ? Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: _buildMediaPager(screenSize.height),
+                          ),
+                          const VerticalDivider(width: 1),
+                          Expanded(
+                            flex: 2,
+                            child: ListView(
+                              padding: const EdgeInsets.only(
+                                top: 12,
+                                bottom: 24,
+                              ),
+                              children: infoItems,
+                            ),
+                          ),
+                        ],
+                      )
+                    : CustomScrollView(
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: _buildMediaPager(
+                              _portraitMediaHeight(
+                                currentPostForTags,
+                                screenSize,
+                              ),
+                            ),
+                          ),
+                          const SliverToBoxAdapter(child: Divider(height: 1)),
+                          SliverPadding(
+                            padding: const EdgeInsets.only(top: 12, bottom: 28),
+                            sliver: SliverList.list(children: infoItems),
+                          ),
+                        ],
+                      ),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

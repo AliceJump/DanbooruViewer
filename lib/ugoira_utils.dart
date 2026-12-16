@@ -210,7 +210,11 @@ Future<File> getBoundedUgoiraZipFile(
   final removeCancelListener = cancelToken?.addListener(token.cancel);
   try {
     final response = await generation.waitFor(
-      generation.network.stream(Uri.parse(zipUrl), cancelToken: token),
+      generation.network.stream(
+        Uri.parse(zipUrl),
+        cancelToken: token,
+        channel: NetworkTrafficChannel.media,
+      ),
     );
     if (response.statusCode != 200) {
       await generation.waitFor(response.stream.listen(null).cancel());

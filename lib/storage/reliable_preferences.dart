@@ -24,7 +24,7 @@ class ReliablePreferences {
 
   final SharedPreferences _preferences;
   Map<String, Object> _confirmed;
-  Future<void> _tail = Future<void>.value();
+  Future<void>? _tail;
   _Recovery? _recovery;
 
   bool get recoveryRequired => _recovery != null;
@@ -55,8 +55,18 @@ class ReliablePreferences {
   };
 
   Future<T> _enqueue<T>(Future<T> Function() action) {
-    final result = _tail.then((_) => action());
-    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    final previous = _tail ?? Future<void>.value();
+    final result = previous.then((_) => action());
+    late final Future<void> tail;
+    tail = result.then<void>(
+      (_) {
+        if (identical(_tail, tail)) _tail = null;
+      },
+      onError: (Object _, StackTrace _) {
+        if (identical(_tail, tail)) _tail = null;
+      },
+    );
+    _tail = tail;
     return result;
   }
 

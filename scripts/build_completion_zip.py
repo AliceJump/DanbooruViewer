@@ -29,6 +29,7 @@ if __package__:
         FORMAT_VERSION as INDEX_FORMAT_VERSION,
         build_index,
         file_sha256,
+        normalize_candidates,
     )
     from .completion_normalization import normalize_completion_key
     from .tag_db import legacy_completion_authoritative
@@ -37,6 +38,7 @@ else:
         FORMAT_VERSION as INDEX_FORMAT_VERSION,
         build_index,
         file_sha256,
+        normalize_candidates,
     )
     from completion_normalization import normalize_completion_key
     from tag_db import legacy_completion_authoritative
@@ -234,6 +236,30 @@ def load_candidates_from_legacy_zip() -> list[tuple]:
     return result
 
 
+def load_post_count_map(snapshot=None) -> dict[str, int]:
+    """normalized tag name -> post_count map when tags.post_count exists."""
+    if snapshot is None:
+        with _ExportSnapshot() as snapshot:
+            return load_post_count_map(snapshot)
+    conn = snapshot.connection(TAG_DB)
+    if conn is None:
+        return {}
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(tags)")}
+    if "post_count" not in columns:
+        return {}
+    rows = conn.execute(
+        "SELECT name, post_count FROM tags WHERE post_count IS NOT NULL"
+    ).fetchall()
+    return {
+        normalize_completion_key(name): count
+        for name, count in rows
+        if isinstance(name, str)
+        and isinstance(count, int)
+        and not isinstance(count, bool)
+        and count >= 0
+    }
+
+
 def load_category_map(snapshot=None) -> dict[str, int]:
     """name -> category map from the crawler SQLite db."""
     if snapshot is None:
@@ -251,21 +277,39 @@ def load_category_map(snapshot=None) -> dict[str, int]:
 def _authority_rows(conn):
     """Read old databases without migrating or modifying an export input."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(tags)")}
+    has_post_count = "post_count" in columns
     if "completion_authoritative" in columns:
-        yield from conn.execute(
-            "SELECT name, category, completion_candidates, completion_authoritative "
-            "FROM tags ORDER BY name"
-        )
-    else:
-        rows = conn.execute(
-            "SELECT tags.name, tags.category, tags.completion_candidates, "
-            "sync_status.status, sync_status.last_sync_time FROM tags "
-            "LEFT JOIN sync_status ON sync_status.tag=tags.name ORDER BY tags.name"
-        )
-        for name, category, candidates, status, last_sync_time in rows:
-            yield name, category, candidates, int(
-                legacy_completion_authoritative(candidates, status, last_sync_time)
+        if has_post_count:
+            yield from conn.execute(
+                "SELECT name, category, completion_candidates, completion_authoritative, post_count "
+                "FROM tags ORDER BY name"
             )
+        else:
+            yield from conn.execute(
+                "SELECT name, category, completion_candidates, completion_authoritative "
+                "FROM tags ORDER BY name"
+            )
+    else:
+        if has_post_count:
+            rows = conn.execute(
+                "SELECT tags.name, tags.category, tags.completion_candidates, "
+                "sync_status.status, sync_status.last_sync_time, tags.post_count FROM tags "
+                "LEFT JOIN sync_status ON sync_status.tag=tags.name ORDER BY tags.name"
+            )
+            for name, category, candidates, status, last_sync_time, post_count in rows:
+                yield name, category, candidates, int(
+                    legacy_completion_authoritative(candidates, status, last_sync_time)
+                ), post_count
+        else:
+            rows = conn.execute(
+                "SELECT tags.name, tags.category, tags.completion_candidates, "
+                "sync_status.status, sync_status.last_sync_time FROM tags "
+                "LEFT JOIN sync_status ON sync_status.tag=tags.name ORDER BY tags.name"
+            )
+            for name, category, candidates, status, last_sync_time in rows:
+                yield name, category, candidates, int(
+                    legacy_completion_authoritative(candidates, status, last_sync_time)
+                )
 
 
 def load_authoritative_tag_names(snapshot=None) -> set[str]:
@@ -277,9 +321,9 @@ def load_authoritative_tag_names(snapshot=None) -> set[str]:
     if conn is None:
         return set()
     return {
-        normalize_completion_key(name)
-        for name, _category, candidates, authoritative in _authority_rows(conn)
-        if authoritative and isinstance(_loads_json(candidates), list)
+        normalize_completion_key(row[0])
+        for row in _authority_rows(conn)
+        if row[3] and isinstance(_loads_json(row[2]), list)
     }
 
 
@@ -307,6 +351,8 @@ def build_suggestions(snapshot=None) -> dict:
     for name, cands in sources:
         print(f"📂 source {name}: {len(cands):,} candidates")
     category_map = load_category_map(snapshot)
+    post_count_map = load_post_count_map(snapshot)
+    has_post_counts = bool(post_count_map)
     suggestions = {}
     for source_name, candidates in sources:
         source_tags = set()
@@ -315,6 +361,15 @@ def build_suggestions(snapshot=None) -> dict:
             if source_name != "crawler database" and tag_key in authoritative:
                 continue
             source_tags.add(tag_key)
+            if tag_key in post_count_map:
+                r = post_count_map[tag_key]
+            elif (
+                has_post_counts
+                and source_name != "crawler database"
+                and r <= 100
+                and s in ("tag", "wiki_other_name", "alias", "")
+            ):
+                r = 0
             key = (normalize_completion_key(v), tag_key)
             old = suggestions.get(key)
             if old is None or r > old[3]:
@@ -502,10 +557,9 @@ def main():
         return
 
     print(f"⚙️ merge {len(suggestions)}")
-    sorted_list = sorted(
-        suggestions.values(),
-        key=lambda x: (-x[3], x[0]),
-    )
+    sorted_list = [
+        tuple(item) for item in normalize_candidates(suggestions.values())
+    ]
 
     compact = [
         {"v": v, "i": i, "s": s, "r": r}

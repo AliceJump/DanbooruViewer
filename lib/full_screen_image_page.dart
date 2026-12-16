@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:photo_view/photo_view.dart';
@@ -47,6 +48,8 @@ class FullScreenImagePage extends StatefulWidget {
 class _FullScreenImagePageState extends State<FullScreenImagePage>
     with WidgetsBindingObserver {
   late int _index;
+  late PageController _pageController;
+  int _pagerGeneration = 0;
   late final MediaVideoSession _video;
   TagBlocklist? _blocklist;
   List<Post> _posts = const [];
@@ -62,6 +65,8 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
   Object? _imageError;
   bool _loading = true;
   int _generation = 0;
+  bool _isZoomed = false;
+  bool _chromeVisible = true;
 
   Post? get _post => _posts.elementAtOrNull(_index);
   String? get _preview =>
@@ -83,6 +88,7 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
   void initState() {
     super.initState();
     _index = 0;
+    _pageController = PageController();
     final raw = widget.posts;
     final initial = raw == null
         ? null
@@ -139,17 +145,25 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
         previous?.fileUrl != next?.fileUrl ||
         previous?.largeFileUrl != next?.largeFileUrl ||
         previous?.previewFileUrl != next?.previewFileUrl;
+    final pagesChanged = !listEquals(
+      _posts.map((post) => post.id).toList(),
+      filtered.posts.map((post) => post.id).toList(),
+    );
     if (changed || sourceChanged) {
       _video.pause();
       unawaited(_video.setSource(null));
-      // A new rule store may still be loading, so _load is not guaranteed to
-      // run below. Release hidden images immediately, even for identical URLs.
       _invalidateImages();
     }
     setState(() {
       _posts = filtered.posts;
       _index = filtered.index;
       _selectedPostId = next?.id ?? _selectedPostId;
+      if (changed) _isZoomed = false;
+      if (pagesChanged) {
+        _pagerGeneration++;
+        _pageController.dispose();
+        _pageController = PageController(initialPage: _index);
+      }
     });
     if (store.loaded && (changed || sourceChanged || !_hasLoaded)) _load();
   }
@@ -180,6 +194,7 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
     _blocklist?.removeListener(_applyBlocklist);
     _video.removeListener(_mediaChanged);
     _video.dispose();
+    _pageController.dispose();
     super.dispose();
   }
 
@@ -259,7 +274,6 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
       setState(() => _imageError = const FormatException('作品没有可显示的媒体地址。'));
       return;
     }
-    // Both requests use the same cache. A slow preview never blocks the original.
     if (preview != null && preview != source && _previewProvider == null) {
       unawaited(_loadImage(preview, generation, isOriginal: false));
     }
@@ -313,6 +327,16 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
     }
   }
 
+  void _onSwipePageChanged(int next) {
+    if (next < 0 || next >= _count || next == _index) return;
+    _video.pause();
+    _invalidateImages();
+    _index = next;
+    _selectedPostId = _post?.id;
+    _isZoomed = false;
+    _load();
+  }
+
   void _move(int delta) {
     final next = _index + delta;
     if (next < 0 || next >= _count) return;
@@ -320,7 +344,15 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
     _invalidateImages();
     _index = next;
     _selectedPostId = _post?.id;
+    _isZoomed = false;
+    if (_pageController.hasClients) {
+      _pageController.jumpToPage(next);
+    }
     _load();
+  }
+
+  void _toggleChrome() {
+    setState(() => _chromeVisible = !_chromeVisible);
   }
 
   void _close() {
@@ -383,7 +415,7 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
     );
   }
 
-  Widget _media() {
+  Widget _activeMedia() {
     _originalFrame?.handoff();
     _previewFrame?.handoff();
     if (_isVideo) {
@@ -415,6 +447,12 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
           key: ValueKey('$_index:$_generation'),
           imageProvider: _imageProvider!,
           heroTag: _heroTag,
+          onTap: _toggleChrome,
+          onZoomChanged: (zoomed) {
+            if (mounted && _isZoomed != zoomed) {
+              setState(() => _isZoomed = zoomed);
+            }
+          },
           errorBuilder: (context, error, stack) =>
               _error(formatMediaLoadError(error), retry: _retryImage),
         ),
@@ -429,7 +467,7 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
           Positioned(
             left: 12,
             right: 12,
-            bottom: 12,
+            bottom: 64,
             child: Material(
               color: Colors.black87,
               borderRadius: BorderRadius.circular(8),
@@ -454,6 +492,57 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildNeighborPlaceholder(Post neighbor) {
+    final preview = neighbor.previewFileUrl;
+    if (preview == null || preview.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return Center(
+      child: CachedMediaImage(
+        imageUrl: preview,
+        fit: BoxFit.contain,
+        maxDecodeDimension: 1024,
+        imageProviderLoader: widget.imageProviderLoader,
+      ),
+    );
+  }
+
+  Widget _buildMediaViewport() {
+    final source = _source;
+    final postId = _post?.id;
+    Widget activePage = source == null
+        ? _activeMedia()
+        : TimedMediaHoldGesture(
+            key: ValueKey((postId, source)),
+            media: source,
+            canInteract: () => _canInteract(postId, source),
+            child: _activeMedia(),
+          );
+
+    if (widget.posts == null || _count <= 1) {
+      return activePage;
+    }
+
+    final generation = _pagerGeneration;
+    return PageView.builder(
+      key: ValueKey('fullscreen_pager_$_pagerGeneration'),
+      controller: _pageController,
+      physics: _isZoomed
+          ? const NeverScrollableScrollPhysics()
+          : const PageScrollPhysics(),
+      itemCount: _count,
+      onPageChanged: (pageIndex) {
+        if (generation == _pagerGeneration) {
+          _onSwipePageChanged(pageIndex);
+        }
+      },
+      itemBuilder: (context, pageIndex) {
+        if (pageIndex == _index) return activePage;
+        return _buildNeighborPlaceholder(_posts[pageIndex]);
+      },
     );
   }
 
@@ -518,6 +607,7 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
   Widget build(BuildContext context) {
     final source = _source;
     final postId = _post?.id;
+    final showControls = _chromeVisible || _emptyPostList;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): _close,
@@ -533,75 +623,118 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
           },
           child: Scaffold(
             backgroundColor: Colors.black,
-            appBar: AppBar(
-              backgroundColor: Colors.black,
-              foregroundColor: Colors.white,
-              leading: IconButton(
-                tooltip: '关闭全屏 (Esc)',
-                onPressed: _close,
-                icon: const Icon(Icons.close),
-              ),
-              title: Text(
-                _post == null ? '查看媒体' : '#${_post!.id}',
-                overflow: TextOverflow.ellipsis,
-              ),
-              actions: [
-                if (widget.posts != null)
-                  IconButton(
-                    tooltip: '管理标签屏蔽',
-                    icon: const Icon(Icons.filter_alt_outlined),
-                    onPressed: _manageBlocklist,
-                  ),
-                IconButton(
-                  tooltip: '保存原图或视频',
-                  onPressed: source == null
-                      ? null
-                      : () => _saveSource(postId, source),
-                  icon: const Icon(Icons.download_outlined),
-                ),
-              ],
-            ),
-            body: SafeArea(
-              child: _emptyPostList
-                  ? _filteredEmptyState()
-                  : source == null
-                  ? _media()
-                  : TimedMediaHoldGesture(
-                      key: ValueKey((postId, source)),
-                      media: source,
-                      canInteract: () => _canInteract(postId, source),
-                      child: _media(),
+            appBar: PreferredSize(
+              preferredSize: const Size.fromHeight(kToolbarHeight),
+              child: IgnorePointer(
+                ignoring: !showControls,
+                child: AnimatedOpacity(
+                  opacity: showControls ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 160),
+                  child: AppBar(
+                    backgroundColor: Colors.black54,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    leading: IconButton(
+                      tooltip: '关闭全屏 (Esc)',
+                      onPressed: _close,
+                      icon: const Icon(Icons.close),
                     ),
-            ),
-            bottomNavigationBar: _count <= 1
-                ? null
-                : SafeArea(
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
+                    title: Text(
+                      _post == null ? '查看媒体' : '#${_post!.id}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    actions: [
+                      if (widget.posts != null)
                         IconButton(
-                          tooltip: '上一张 (←)',
-                          color: Colors.white,
-                          onPressed: _index == 0 ? null : () => _move(-1),
-                          icon: const Icon(Icons.chevron_left),
+                          tooltip: '管理标签屏蔽',
+                          icon: const Icon(Icons.filter_alt_outlined),
+                          onPressed: _manageBlocklist,
                         ),
-                        Flexible(
-                          child: Text(
-                            '${_index + 1} / $_count',
-                            style: const TextStyle(color: Colors.white),
+                      IconButton(
+                        tooltip: '保存原图或视频',
+                        onPressed: source == null
+                            ? null
+                            : () => _saveSource(postId, source),
+                        icon: const Icon(Icons.download_outlined),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                SafeArea(
+                  top: _emptyPostList,
+                  bottom: _emptyPostList,
+                  child: _emptyPostList
+                      ? _filteredEmptyState()
+                      : _buildMediaViewport(),
+                ),
+                if (_count > 1 && !_emptyPostList)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: _isVideo ? 88 : 12,
+                    child: SafeArea(
+                      top: false,
+                      child: IgnorePointer(
+                        ignoring: !showControls,
+                        child: AnimatedOpacity(
+                          opacity: showControls ? 1.0 : 0.0,
+                          duration: const Duration(milliseconds: 160),
+                          child: Center(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.62),
+                                borderRadius: BorderRadius.circular(24),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: '上一张 (←)',
+                                      color: Colors.white,
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: _index == 0
+                                          ? null
+                                          : () => _move(-1),
+                                      icon: const Icon(Icons.chevron_left),
+                                    ),
+                                    Flexible(
+                                      child: Text(
+                                        '${_index + 1} / $_count',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: '下一张 (→)',
+                                      color: Colors.white,
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: _index + 1 >= _count
+                                          ? null
+                                          : () => _move(1),
+                                      icon: const Icon(Icons.chevron_right),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ),
                         ),
-                        IconButton(
-                          tooltip: '下一张 (→)',
-                          color: Colors.white,
-                          onPressed: _index + 1 >= _count
-                              ? null
-                              : () => _move(1),
-                          icon: const Icon(Icons.chevron_right),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
+              ],
+            ),
           ),
         ),
       ),
@@ -618,11 +751,15 @@ class _VisibilityAwarePhotoView extends StatefulWidget {
     required this.imageProvider,
     required this.heroTag,
     required this.errorBuilder,
+    this.onTap,
+    this.onZoomChanged,
   });
 
   final ImageProvider imageProvider;
   final String heroTag;
   final ImageErrorWidgetBuilder errorBuilder;
+  final VoidCallback? onTap;
+  final ValueChanged<bool>? onZoomChanged;
 
   @override
   State<_VisibilityAwarePhotoView> createState() =>
@@ -648,8 +785,6 @@ class _VisibilityAwarePhotoViewState extends State<_VisibilityAwarePhotoView> {
   void didUpdateWidget(_VisibilityAwarePhotoView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.imageProvider != oldWidget.imageProvider) {
-      // A preview and its original can have different pixel dimensions. Never
-      // apply the preview's pixel scale or offset to the replacement image.
       _savedValue = null;
       _savedScaleState = PhotoViewScaleState.initial;
       _releaseControllers(preserveView: false);
@@ -667,8 +802,6 @@ class _VisibilityAwarePhotoViewState extends State<_VisibilityAwarePhotoView> {
     }
     _controller = null;
     _scaleStateController = null;
-    // Let the old PhotoView detach before closing the controllers. New ones
-    // avoid PhotoView 0.15 retaining output-stream listeners across remounts.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       controller.dispose();
       scaleStateController.dispose();
@@ -698,6 +831,10 @@ class _VisibilityAwarePhotoViewState extends State<_VisibilityAwarePhotoView> {
       heroAttributes: PhotoViewHeroAttributes(tag: widget.heroTag),
       controller: _controller,
       scaleStateController: _scaleStateController,
+      scaleStateChangedCallback: (state) {
+        widget.onZoomChanged?.call(state != PhotoViewScaleState.initial);
+      },
+      onTapUp: widget.onTap == null ? null : (_, _, _) => widget.onTap!(),
       minScale: PhotoViewComputedScale.contained,
       maxScale: PhotoViewComputedScale.covered * 4,
       loadingBuilder: (context, event) =>
