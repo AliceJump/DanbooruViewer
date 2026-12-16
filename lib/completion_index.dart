@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
 
 import 'completion_models.dart';
 import 'completion_normalization.dart';
+import 'tag_script.dart';
 
 /// Immutable, build-time index. Opening it creates views over bytes, not one
 /// Dart object per tag. Only selected results are decoded into strings.
@@ -278,7 +279,8 @@ class CompletionIndex {
     return [for (final entry in best) suggestion(entry.$2)];
   }
 
-  /// Exact insert-value lookups decode only aliases of the requested tags.
+  /// Exact insert-value lookups decode only aliases of the requested tags and
+  /// separate Chinese, Japanese, and fallback labels cleanly.
   Map<String, CompletionTagInfo> lookup(Iterable<String> tags) {
     final result = <String, CompletionTagInfo>{};
     for (final tag in tags) {
@@ -288,31 +290,66 @@ class CompletionIndex {
       }
       final query = Uint8List.fromList(utf8.encode(key));
       final (start, end) = _range(query, true, prefix: false);
-      String? label;
-      var labelId = count;
-      var nonEnglish = false;
+      String? zhLabel;
+      var zhId = count;
+      String? jaLabel;
+      var jaId = count;
+      String? otherNonAscii;
+      var otherId = count;
+      String? asciiLabel;
+      var asciiId = count;
       int? category;
       var categoryId = count;
+      int? maxScore;
+
       for (var i = start; i < end; i++) {
         final id = _u32(_insertIds + i * 4);
         final candidate = suggestion(id);
         final candidateLabel = candidate.value.trim();
         if (candidateLabel.isEmpty) continue;
-        final localized = candidateLabel.runes.any((rune) => rune > 0x7f);
-        if (label == null ||
-            (localized && !nonEnglish) ||
-            (localized == nonEnglish && id < labelId)) {
-          label = candidateLabel;
-          labelId = id;
-          nonEnglish = localized;
+
+        switch (classifyTagScript(candidateLabel)) {
+          case TagScript.chinese:
+            if (id < zhId) {
+              zhLabel = candidateLabel;
+              zhId = id;
+            }
+          case TagScript.japanese:
+            if (id < jaId) {
+              jaLabel = candidateLabel;
+              jaId = id;
+            }
+          case TagScript.korean || TagScript.other:
+            if (id < otherId) {
+              otherNonAscii = candidateLabel;
+              otherId = id;
+            }
+          case TagScript.english:
+            if (id < asciiId) {
+              asciiLabel = candidateLabel;
+              asciiId = id;
+            }
         }
+
         if (candidate.category != null && id < categoryId) {
           category = candidate.category;
           categoryId = id;
         }
+        if (candidate.score > 0 &&
+            (maxScore == null || candidate.score > maxScore)) {
+          maxScore = candidate.score;
+        }
       }
-      if (label != null) {
-        result[key] = CompletionTagInfo(label: label, category: category);
+
+      final primaryLabel = zhLabel ?? jaLabel ?? otherNonAscii ?? asciiLabel;
+      if (primaryLabel != null) {
+        result[key] = CompletionTagInfo(
+          label: primaryLabel,
+          zhLabel: zhLabel,
+          jaLabel: jaLabel,
+          category: category,
+          postCount: maxScore,
+        );
       }
     }
     return result;

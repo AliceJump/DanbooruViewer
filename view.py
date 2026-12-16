@@ -416,14 +416,31 @@ def build_completion_candidates(
             }
         )
 
-    add_candidate(tag, tag, "tag", 100)
+    raw_count = tag_info.get("post_count") if isinstance(tag_info, dict) else None
+    post_count = (
+        raw_count
+        if isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count >= 0
+        else None
+    )
+
+    add_candidate(tag, tag, "tag", post_count if post_count is not None else 100)
 
     if wiki:
         for index, name in enumerate(wiki.get("other_names", []) or []):
-            add_candidate(name, tag, "wiki_other_name", 90 - index)
+            add_candidate(
+                name,
+                tag,
+                "wiki_other_name",
+                post_count if post_count is not None else 90 - index,
+            )
 
     for index, alias in enumerate(aliases):
-        add_candidate(alias.get("antecedent_name", ""), tag, "alias", 85 - index)
+        add_candidate(
+            alias.get("antecedent_name", ""),
+            tag,
+            "alias",
+            post_count if post_count is not None else 85 - index,
+        )
 
     return candidates
 

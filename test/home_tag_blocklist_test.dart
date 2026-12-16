@@ -320,6 +320,10 @@ void main() {
   testWidgets('empty multi-select survives loading another page', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(1024, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final store = await blocklistWith([]);
     final requestedPages = <int>[];
     await showHome(tester, store, (uri) async {

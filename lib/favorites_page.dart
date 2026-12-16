@@ -2,11 +2,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'app_settings_page.dart';
+import 'app_theme.dart';
 import 'booru_site.dart';
 import 'completion_normalization.dart';
 import 'completion_service.dart';
 import 'favorites_manager.dart';
+import 'gallery_controls.dart';
 import 'gallery_grid.dart';
+import 'main.dart' show SearchChip;
 import 'media_utils.dart';
 import 'post_detail_page.dart';
 import 'post.dart';
@@ -14,6 +17,7 @@ import 'post_filter.dart';
 import 'network/app_network_service.dart';
 import 'tag_blocklist.dart';
 import 'tag_blocklist_page.dart';
+import 'tag_display_preferences.dart';
 
 /// Danbooru tag category display names (0=general, 1=artist, 3=copyright,
 /// 4=character, 5=meta).
@@ -69,13 +73,14 @@ class _FavoritesPageState extends State<FavoritesPage>
   bool _isLoading = true;
   int _dataGeneration = 0;
   String? _loadError;
+  bool _isLegacyRecoveryError = false;
   NetworkCancelToken? _previewCancelToken;
   int _previewGeneration = 0;
   final Map<String, CompletionTagInfo> _completionMetadata = {};
   final Map<String, int> _storedCategoryByTag = {};
 
   // ============ 标签筛选状态 ============
-  // 图片收藏页的筛选
+  final Object _favTapRegionGroup = Object();
   final TextEditingController _favFilterController = TextEditingController();
   final FocusNode _favFilterFocusNode = FocusNode();
   final List<String> _favFilterChips = [];
@@ -83,7 +88,7 @@ class _FavoritesPageState extends State<FavoritesPage>
   List<String> _favSuggestions = [];
   bool _showFavSuggestions = false;
 
-  // 历史记录页的筛选
+  final Object _histTapRegionGroup = Object();
   final TextEditingController _histFilterController = TextEditingController();
   final FocusNode _histFilterFocusNode = FocusNode();
   final List<String> _histFilterChips = [];
@@ -91,24 +96,17 @@ class _FavoritesPageState extends State<FavoritesPage>
   List<String> _histSuggestions = [];
   bool _showHistSuggestions = false;
 
-  // 标签页的文本筛选
   final TextEditingController _tagFilterController = TextEditingController();
   String _tagFilterText = '';
 
-  // 标签页的分类筛选（null = 全部）
   int? _selectedTagCategory;
 
   // ============ 标签预览数据 ============
   final Map<String, List<Post>> _tagPreviewPosts = {};
   final Set<String> _tagPreviewLoading = {};
-
-  // 请求失败（网络错误 / 429 限流等）的标签，刷新时会重新拉取。
   final Set<String> _tagPreviewFailed = {};
 
-  // Keep preview concurrency bounded and space subsequent requests.
   static const Duration _previewRequestDelay = Duration(milliseconds: 300);
-
-  // ============ 补全数据（从主页传入，通过widget.completionDisplayByValue） ============
 
   @override
   void initState() {
@@ -208,15 +206,24 @@ class _FavoritesPageState extends State<FavoritesPage>
     super.dispose();
   }
 
-  // ============ 补全显示标签 ============
-  String _displayLabelForTag(String tag) {
+  TagDisplayMode get _displayMode =>
+      mounted ? TagDisplayScope.readOf(context).mode : TagDisplayMode.zhThenJa;
+
+  String _displayLabelForTag(String tag, [TagDisplayMode? modeOverride]) {
+    final mode = modeOverride ?? _displayMode;
     final key = normalizeCompletionKey(tag);
-    return _completionMetadata[key]?.label ??
-        widget.completionDisplayByValue[key] ??
-        tag;
+    final info = _completionMetadata[key];
+    if (info != null) {
+      return info.resolveLabel(tag, mode);
+    }
+    if (mode == TagDisplayMode.englishOnly) return tag;
+    final cached = widget.completionDisplayByValue[key];
+    if (cached != null && cached.trim().isNotEmpty) {
+      return CompletionTagInfo(label: cached).resolveLabel(tag, mode);
+    }
+    return tag;
   }
 
-  // ============ 提取 Posts 中所有唯一标签 ============
   void _extractAllTags() {
     final favSet = <String>{};
     for (final post in _favoritePosts) {
@@ -237,7 +244,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     _allHistTags = histSet.toList()..sort();
   }
 
-  // ============ 收藏筛选补全逻辑 ============
   void _onFavFilterChanged() {
     final text = _favFilterController.text;
     if (text.isEmpty) {
@@ -250,7 +256,13 @@ class _FavoritesPageState extends State<FavoritesPage>
     final query = normalizeCompletionKey(text);
     setState(() {
       _favSuggestions = _allFavTags
-          .where((tag) => normalizeCompletionKey(tag).contains(query))
+          .where(
+            (tag) =>
+                normalizeCompletionKey(tag).contains(query) ||
+                normalizeCompletionKey(
+                  _displayLabelForTag(tag),
+                ).contains(query),
+          )
           .take(20)
           .toList();
       _showFavSuggestions =
@@ -266,7 +278,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     }
   }
 
-  // ============ 历史筛选补全逻辑 ============
   void _onHistFilterChanged() {
     final text = _histFilterController.text;
     if (text.isEmpty) {
@@ -279,7 +290,13 @@ class _FavoritesPageState extends State<FavoritesPage>
     final query = normalizeCompletionKey(text);
     setState(() {
       _histSuggestions = _allHistTags
-          .where((tag) => normalizeCompletionKey(tag).contains(query))
+          .where(
+            (tag) =>
+                normalizeCompletionKey(tag).contains(query) ||
+                normalizeCompletionKey(
+                  _displayLabelForTag(tag),
+                ).contains(query),
+          )
           .take(20)
           .toList();
       _showHistSuggestions =
@@ -305,6 +322,7 @@ class _FavoritesPageState extends State<FavoritesPage>
     setState(() {
       _isLoading = true;
       _loadError = null;
+      _isLegacyRecoveryError = false;
     });
     try {
       if (refresh) await _favoritesManager.reload();
@@ -338,6 +356,7 @@ class _FavoritesPageState extends State<FavoritesPage>
     } catch (error) {
       if (mounted && generation == _dataGeneration) {
         setState(() {
+          _isLegacyRecoveryError = error is LegacyFavoritesRecoveryException;
           _loadError = error is LegacyFavoritesRecoveryException
               ? error.toString()
               : '无法读取收藏数据。原始数据已保留，请重试。';
@@ -361,7 +380,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     }.map(normalizeCompletionKey).toSet().toList();
     final service = widget.completionService;
     if (service != null) {
-      // Bound individual replies even for a large local favorites/history set.
       for (var start = 0; start < tags.length; start += 256) {
         if (!mounted || generation != _dataGeneration) return;
         final end = start + 256 < tags.length ? start + 256 : tags.length;
@@ -375,8 +393,6 @@ class _FavoritesPageState extends State<FavoritesPage>
       }
     }
     try {
-      // Preserve successful batches and caller-provided categories even when
-      // another metadata lookup fails.
       for (final entry in favoriteEntries) {
         if (!mounted || generation != _dataGeneration) return;
         final tag = entry['tag'] as String? ?? '';
@@ -392,7 +408,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     }
   }
 
-  // ============ 标签预览图加载 ============
   Future<void> _loadTagPreviews({bool force = false}) async {
     _previewCancelToken?.cancel();
     final cancelToken = NetworkCancelToken();
@@ -448,11 +463,9 @@ class _FavoritesPageState extends State<FavoritesPage>
       }
     }
 
-    // One stalled request cannot block every other favorite tag.
     await Future.wait([worker(), worker()]);
   }
 
-  // ============ 本地标签筛选逻辑 ============
   List<Map<String, dynamic>> _filterPosts(
     List<Map<String, dynamic>> posts,
     List<String> filterChips,
@@ -476,7 +489,6 @@ class _FavoritesPageState extends State<FavoritesPage>
   String _postTagString(Map<String, dynamic> post) =>
       postTagsForBlocking(Post.fromJson(post));
 
-  /// 解析标签的分类：优先用补全映射，其次用收藏条目里持久化的分类。
   int? _categoryForTag(String tag) {
     final key = normalizeCompletionKey(tag);
     return _completionMetadata[key]?.category ??
@@ -487,12 +499,10 @@ class _FavoritesPageState extends State<FavoritesPage>
   List<String> _getFilteredTags() {
     final query = normalizeCompletionKey(_tagFilterText);
     return _favoriteTags.where((tag) {
-      // 分类过滤
       if (_selectedTagCategory != null &&
           _categoryForTag(tag) != _selectedTagCategory) {
         return false;
       }
-      // 文本过滤
       if (query.isNotEmpty &&
           !normalizeCompletionKey(tag).contains(query) &&
           !normalizeCompletionKey(_displayLabelForTag(tag)).contains(query)) {
@@ -502,8 +512,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     }).toList();
   }
 
-  /// 把收藏标签按分类分组，返回扁平行列表（分组头 + 标签）。
-  /// 分组顺序按 [_favCategoryOrder]，未分类的归到末尾。
   List<Object> _groupedFavoriteTags() {
     final filtered = _getFilteredTags();
     final rows = <Object>[];
@@ -518,7 +526,7 @@ class _FavoritesPageState extends State<FavoritesPage>
       ...byCategory.keys.where(
         (c) => c != null && !_favCategoryOrder.contains(c),
       ),
-      null, // 未分类放最后
+      null,
     ];
 
     for (final category in ordered) {
@@ -533,7 +541,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     return rows;
   }
 
-  /// 分类 tab 栏的单个 chip。
   Widget _buildTagCategoryChip(int? category, String label) {
     final selected = _selectedTagCategory == category;
     return Padding(
@@ -550,23 +557,50 @@ class _FavoritesPageState extends State<FavoritesPage>
     );
   }
 
-  // ============ 操作 ============
+  // ============ 操作（全部附带撤销支持） ============
   Future<void> _mutateCollection(
     Future<void> Function() write, {
     VoidCallback? onCommitted,
     required String successMessage,
+    Future<void> Function()? onUndo,
   }) async {
     if (!mounted || _isMutating) return;
     setState(() => _isMutating = true);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final manager = _favoritesManager;
     try {
       await write();
       if (!mounted) return;
       onCommitted?.call();
       await _loadData();
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(successMessage)));
+      if (!mounted || messenger == null || !messenger.mounted) return;
+      messenger.removeCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(successMessage),
+          action: onUndo == null
+              ? null
+              : SnackBarAction(
+                  label: '撤销',
+                  onPressed: () {
+                    unawaited(() async {
+                      try {
+                        await onUndo();
+                        if (mounted && identical(_favoritesManager, manager)) {
+                          await _loadData();
+                        }
+                      } catch (_) {
+                        if (messenger.mounted) {
+                          messenger.showSnackBar(
+                            const SnackBar(content: Text('撤销未能保存，请稍后重试。')),
+                          );
+                        }
+                      }
+                    }());
+                  },
+                ),
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -577,20 +611,42 @@ class _FavoritesPageState extends State<FavoritesPage>
     }
   }
 
-  Future<void> _removePost(int postId) => _mutateCollection(
-    () => _favoritesManager.removeFavorite(postId),
-    successMessage: '已取消收藏',
-  );
+  Future<void> _removePost(int postId) {
+    final index = _favoritePosts.indexWhere((item) => item['id'] == postId);
+    final snapshot = index >= 0
+        ? Map<String, dynamic>.from(_favoritePosts[index])
+        : null;
+    final manager = _favoritesManager;
+    return _mutateCollection(
+      () => manager.removeFavorite(postId),
+      successMessage: '已取消收藏',
+      onUndo: snapshot == null
+          ? null
+          : () => manager.restoreFavoritePost(snapshot, index: index),
+    );
+  }
 
-  Future<void> _removeTag(String tag) => _mutateCollection(
-    () => _favoritesManager.removeFavoriteTag(tag),
-    onCommitted: () {
-      _tagPreviewPosts.remove(tag);
-      _tagPreviewLoading.remove(tag);
-      _tagPreviewFailed.remove(tag);
-    },
-    successMessage: '已取消收藏标签',
-  );
+  Future<void> _removeTag(String tag) {
+    final index = _favoriteTags.indexOf(tag);
+    final category = _categoryForTag(tag);
+    final manager = _favoritesManager;
+    return _mutateCollection(
+      () => manager.removeFavoriteTag(tag),
+      onCommitted: () {
+        _tagPreviewPosts.remove(tag);
+        _tagPreviewLoading.remove(tag);
+        _tagPreviewFailed.remove(tag);
+      },
+      successMessage: '已取消收藏标签',
+      onUndo: index < 0
+          ? null
+          : () => manager.restoreFavoriteTag(
+              tag,
+              category: category,
+              index: index,
+            ),
+    );
+  }
 
   void _copyTag(String tag) {
     Clipboard.setData(ClipboardData(text: tag));
@@ -600,15 +656,117 @@ class _FavoritesPageState extends State<FavoritesPage>
   }
 
   void _searchTag(String tag) {
-    Navigator.pop(context, tag);
+    Navigator.pop(
+      context,
+      SearchChip(
+        label: _displayLabelForTag(tag, TagDisplayMode.zhThenJa),
+        queryValue: tag,
+        category: _categoryForTag(tag),
+        append: false,
+      ),
+    );
   }
 
-  Future<void> _clearHistory() => _mutateCollection(
-    _favoritesManager.clearBrowsingHistory,
-    successMessage: '已清空浏览历史',
-  );
+  Future<void> _confirmAndClearHistory() async {
+    if (_browsingHistory.isEmpty || _isMutating) return;
+    final count = _browsingHistory.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清空浏览历史'),
+        content: Text('确定要清空全部 $count 条浏览记录吗？清空后可通过底部提示一键撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final snapshot = _browsingHistory
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+    final manager = _favoritesManager;
+    await _mutateCollection(
+      manager.clearBrowsingHistory,
+      successMessage: '已清空浏览历史',
+      onUndo: () => manager.restoreBrowsingHistory(snapshot),
+    );
+  }
 
-  // ============ 导航到详情页 ============
+  Future<void> _showFavoritePostOptions(
+    List<Map<String, dynamic>> matchingPosts,
+    Map<String, dynamic> post,
+  ) async {
+    final postId = post['id'] as int;
+    final source = (post['file_url'] ?? post['large_file_url']) as String?;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '收藏作品 #$postId',
+                    style: Theme.of(sheetContext).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.open_in_full),
+                title: const Text('查看作品详情'),
+                onTap: () => Navigator.pop(sheetContext, 'open'),
+              ),
+              if (source != null)
+                ListTile(
+                  leading: const Icon(Icons.download_outlined),
+                  title: const Text('保存原图或视频'),
+                  onTap: () => Navigator.pop(sheetContext, 'save'),
+                ),
+              ListTile(
+                leading: Icon(
+                  Icons.favorite_border,
+                  color: Theme.of(sheetContext).colorScheme.error,
+                ),
+                title: Text(
+                  '取消收藏',
+                  style: TextStyle(
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                ),
+                onTap: () => Navigator.pop(sheetContext, 'remove'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'open':
+        await _navigateToDetail(matchingPosts, postId);
+      case 'save':
+        if (source != null) {
+          await saveMediaToGallery(context, source);
+        }
+      case 'remove':
+        await _removePost(postId);
+    }
+  }
+
   Future<void> _navigateToDetail(
     List<Map<String, dynamic>> postMaps,
     int selectedPostId,
@@ -658,7 +816,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     }
   }
 
-  // ============ 添加筛选标签 ============
   void _addFavFilterChip(String tag) {
     setState(() {
       if (!_favFilterChips.contains(tag)) {
@@ -689,108 +846,166 @@ class _FavoritesPageState extends State<FavoritesPage>
 
   @override
   Widget build(BuildContext context) {
-    final tabHeight = 56 + MediaQuery.textScalerOf(context).scale(14);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('我的收藏'),
-        bottom: TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          tabAlignment: TabAlignment.start,
-          tabs: [
-            Tab(
-              height: tabHeight,
-              icon: const Icon(Icons.image),
-              text: '图片 (${_favoritePosts.length})',
-            ),
-            Tab(
-              height: tabHeight,
-              icon: const Icon(Icons.label),
-              text: '标签 (${_favoriteTags.length})',
-            ),
-            Tab(
-              height: tabHeight,
-              icon: const Icon(Icons.history),
-              text: '历史 (${_browsingHistory.length})',
-            ),
-          ],
-        ),
-        actions: [
-          if (widget.manager == null)
-            PopupMenuButton<BooruSite>(
-              key: const ValueKey('favorites_site_selector'),
-              tooltip: '切换收藏图源',
-              initialValue: _activeSite,
-              onSelected: _switchSite,
-              icon: const Icon(Icons.public),
-              itemBuilder: (context) => [
-                for (final site in BooruSite.values)
-                  CheckedPopupMenuItem<BooruSite>(
-                    value: site,
-                    checked: site == _activeSite,
-                    child: Text(site.displayName),
-                  ),
+    final displayPrefs = TagDisplayScope.of(context);
+    return AnimatedBuilder(
+      animation: displayPrefs,
+      builder: (context, _) {
+        final tabHeight = 56 + MediaQuery.textScalerOf(context).scale(14);
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('我的收藏'),
+            bottom: TabBar(
+              controller: _tabController,
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              tabs: [
+                Tab(
+                  height: tabHeight,
+                  icon: const Icon(Icons.image),
+                  text: '图片 (${_favoritePosts.length})',
+                ),
+                Tab(
+                  height: tabHeight,
+                  icon: const Icon(Icons.label),
+                  text: '标签 (${_favoriteTags.length})',
+                ),
+                Tab(
+                  height: tabHeight,
+                  icon: const Icon(Icons.history),
+                  text: '历史 (${_browsingHistory.length})',
+                ),
               ],
             ),
-          IconButton(
-            icon: const Icon(Icons.copy_all_outlined),
-            onPressed: () =>
-                copyCollectionBackup(context, manager: _favoritesManager),
-            tooltip: '复制收藏备份',
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: _isLoading || _isMutating
-                ? null
-                : () => _loadData(refresh: true),
-            tooltip: '刷新',
-          ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        child: _isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : _loadError != null
-            ? GalleryEmptyState(
-                icon: Icons.warning_amber_outlined,
-                title: '收藏暂时无法读取',
-                subtitle: _loadError!,
-                action: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    FilledButton(
-                      onPressed: () => _loadData(refresh: true),
-                      child: const Text('重试'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () => copyCollectionBackup(
-                        context,
-                        manager: _favoritesManager,
+            actions: [
+              if (widget.manager == null)
+                PopupMenuButton<BooruSite>(
+                  key: const ValueKey('favorites_site_selector'),
+                  tooltip: '切换收藏图源',
+                  initialValue: _activeSite,
+                  onSelected: _switchSite,
+                  icon: const Icon(Icons.public),
+                  itemBuilder: (context) => [
+                    for (final site in BooruSite.values)
+                      CheckedPopupMenuItem<BooruSite>(
+                        value: site,
+                        checked: site == _activeSite,
+                        child: Text(site.displayName),
                       ),
-                      icon: const Icon(Icons.copy_all_outlined),
-                      label: const Text('复制备份'),
-                    ),
                   ],
                 ),
-              )
-            : TabBarView(
-                controller: _tabController,
-                children: [
-                  _buildPostsTab(),
-                  _buildTagsTab(),
-                  _buildHistoryTab(),
+              PopupMenuButton<String>(
+                key: const ValueKey('favorites_backup_menu'),
+                tooltip: '备份导入与导出',
+                icon: const Icon(Icons.import_export),
+                onSelected: (action) async {
+                  if (action == 'export_file') {
+                    await exportCollectionBackupFile(
+                      context,
+                      manager: _favoritesManager,
+                    );
+                  } else if (action == 'import') {
+                    final imported = await showImportCollectionBackupDialog(
+                      context,
+                      manager: _favoritesManager,
+                      blocklist: _rules,
+                    );
+                    if (imported && mounted) {
+                      await _loadData(refresh: true);
+                    }
+                  }
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem(
+                    value: 'export_file',
+                    child: Text('导出备份文件 (.json)'),
+                  ),
+                  PopupMenuItem(value: 'import', child: Text('导入 / 恢复备份')),
                 ],
               ),
-      ),
+              IconButton(
+                icon: const Icon(Icons.copy_all_outlined),
+                onPressed: () =>
+                    copyCollectionBackup(context, manager: _favoritesManager),
+                tooltip: '复制收藏备份',
+              ),
+              IconButton(
+                icon: const Icon(Icons.refresh),
+                onPressed: _isLoading || _isMutating
+                    ? null
+                    : () => _loadData(refresh: true),
+                tooltip: '刷新',
+              ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : _loadError != null
+                ? GalleryEmptyState(
+                    icon: Icons.warning_amber_outlined,
+                    title: '收藏暂时无法读取',
+                    subtitle: _loadError!,
+                    action: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        if (_isLegacyRecoveryError)
+                          FilledButton.icon(
+                            onPressed: _isMutating
+                                ? null
+                                : () async {
+                                    setState(() => _isMutating = true);
+                                    try {
+                                      final ok =
+                                          await hydrateLegacyFavoritesWithFeedback(
+                                            context,
+                                            manager: _favoritesManager,
+                                            site: _activeSite,
+                                            networkService: _networkService,
+                                          );
+                                      if (ok && mounted) {
+                                        await _loadData(refresh: true);
+                                      }
+                                    } finally {
+                                      if (mounted) {
+                                        setState(() => _isMutating = false);
+                                      }
+                                    }
+                                  },
+                            icon: const Icon(Icons.auto_fix_high),
+                            label: const Text('一键补全详情'),
+                          ),
+                        FilledButton(
+                          onPressed: () => _loadData(refresh: true),
+                          child: const Text('重试'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => copyCollectionBackup(
+                            context,
+                            manager: _favoritesManager,
+                          ),
+                          icon: const Icon(Icons.copy_all_outlined),
+                          label: const Text('复制备份'),
+                        ),
+                      ],
+                    ),
+                  )
+                : TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildPostsTab(),
+                      _buildTagsTab(),
+                      _buildHistoryTab(),
+                    ],
+                  ),
+          ),
+        );
+      },
     );
   }
 
-  // =====================================================
-  // Tab 1: 收藏的图片 - 网格布局 + 标签筛选
-  // =====================================================
   Widget _buildPostsTab() {
     final matchingPosts = _filterPosts(_favoritePosts, _favFilterChips);
     final filteredPosts = _visiblePosts(matchingPosts);
@@ -800,6 +1015,7 @@ class _FavoritesPageState extends State<FavoritesPage>
     return _buildCollectionLayout(
       hiddenCount: hiddenCount,
       header: _buildSmartFilterInput(
+        tapRegionGroup: _favTapRegionGroup,
         controller: _favFilterController,
         focusNode: _favFilterFocusNode,
         chips: _favFilterChips,
@@ -841,7 +1057,6 @@ class _FavoritesPageState extends State<FavoritesPage>
                 final highResUrl =
                     (post['file_url'] ?? post['large_file_url']) as String?;
                 final postId = post['id'] as int;
-                final colors = Theme.of(context).colorScheme;
 
                 return PostThumbnailTile(
                   previewUrl: previewUrl,
@@ -849,10 +1064,12 @@ class _FavoritesPageState extends State<FavoritesPage>
                   heroTag: 'fav_post_$postId',
                   semanticLabel: '收藏作品 #$postId',
                   onTap: () => _navigateToDetail(matchingPosts, postId),
-                  onLongPress: _isMutating ? null : () => _removePost(postId),
+                  onLongPress: _isMutating
+                      ? null
+                      : () => _showFavoritePostOptions(matchingPosts, post),
                   overlay: Positioned(
-                    top: 4,
-                    right: 4,
+                    top: 0,
+                    right: 0,
                     child: IconButton(
                       tooltip: '取消收藏作品 #$postId',
                       onPressed: _isMutating ? null : () => _removePost(postId),
@@ -860,10 +1077,21 @@ class _FavoritesPageState extends State<FavoritesPage>
                         minimumSize: const Size.square(48),
                         visualDensity: VisualDensity.standard,
                         tapTargetSize: MaterialTapTargetSize.padded,
-                        backgroundColor: colors.surfaceContainerHighest,
-                        foregroundColor: colors.onSurface,
+                        backgroundColor: Colors.transparent,
                       ),
-                      icon: const Icon(Icons.favorite, size: 20),
+                      icon: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.46),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.favorite,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
                     ),
                   ),
                 );
@@ -872,9 +1100,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     );
   }
 
-  // =====================================================
-  // Tab 2: 收藏的标签 - 每个标签显示预览图 + 文本筛选
-  // =====================================================
   Widget _buildTagsTab() {
     final rows = _groupedFavoriteTags();
     final hasTags = _favoriteTags.isNotEmpty;
@@ -932,14 +1157,13 @@ class _FavoritesPageState extends State<FavoritesPage>
           ? _buildEmptyState(
               icon: hasTags ? Icons.filter_alt_off_outlined : Icons.label_off,
               title: hasTags ? '没有匹配的收藏标签' : '还没有收藏的标签',
-              subtitle: hasTags ? '尝试其他标签或分类，或清空筛选查看全部标签' : '在标签列表中长按标签来收藏',
+              subtitle: hasTags ? '尝试其他标签或分类，或清空筛选查看全部标签' : '在作品详情页长按标签即可添加收藏',
             )
           : ListView.builder(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
               itemCount: rows.length,
               itemBuilder: (context, index) {
                 final row = rows[index];
-                // 分组头
                 if (row is String && !_favoriteTags.contains(row)) {
                   return Padding(
                     padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
@@ -947,12 +1171,14 @@ class _FavoritesPageState extends State<FavoritesPage>
                       row,
                       style: Theme.of(context).textTheme.labelLarge?.copyWith(
                         color: Theme.of(context).colorScheme.primary,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   );
                 }
                 final tag = row as String;
+                final category = _categoryForTag(tag);
+                final palette = AppTheme.categoryPalette(context, category);
                 final rawPreviewPosts = _tagPreviewPosts[tag] ?? <Post>[];
                 final previewPosts = rawPreviewPosts
                     .where((post) => !_rules.hides(postTagsForBlocking(post)))
@@ -970,13 +1196,29 @@ class _FavoritesPageState extends State<FavoritesPage>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // 标签名 + 操作按钮
                           Row(
                             children: [
-                              Icon(
-                                Icons.label,
-                                size: 18,
-                                color: Theme.of(context).colorScheme.primary,
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.background,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: palette.border,
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Text(
+                                  palette.displayName,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.foreground,
+                                  ),
+                                ),
                               ),
                               const SizedBox(width: 8),
                               Expanded(
@@ -1002,7 +1244,7 @@ class _FavoritesPageState extends State<FavoritesPage>
                               ),
                               IconButton(
                                 icon: Icon(
-                                  Icons.delete,
+                                  Icons.delete_outline,
                                   size: 20,
                                   color: Theme.of(context).colorScheme.error,
                                 ),
@@ -1019,7 +1261,6 @@ class _FavoritesPageState extends State<FavoritesPage>
                             ],
                           ),
                           const SizedBox(height: 8),
-                          // 预览图片行
                           SizedBox(
                             height: 120,
                             child: isLoadingPreview
@@ -1089,9 +1330,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     );
   }
 
-  // =====================================================
-  // Tab 3: 浏览记录 - 网格布局 + 标签筛选
-  // =====================================================
   Widget _buildHistoryTab() {
     final matchingHistory = _filterPosts(_browsingHistory, _histFilterChips);
     final filteredHistory = _visiblePosts(matchingHistory);
@@ -1101,6 +1339,7 @@ class _FavoritesPageState extends State<FavoritesPage>
     return _buildCollectionLayout(
       hiddenCount: hiddenCount,
       header: _buildSmartFilterInput(
+        tapRegionGroup: _histTapRegionGroup,
         controller: _histFilterController,
         focusNode: _histFilterFocusNode,
         chips: _histFilterChips,
@@ -1119,7 +1358,9 @@ class _FavoritesPageState extends State<FavoritesPage>
         onDismissSuggestions: () =>
             setState(() => _showHistSuggestions = false),
         trailing: TextButton.icon(
-          onPressed: hasHistory && !_isMutating ? _clearHistory : null,
+          onPressed: hasHistory && !_isMutating
+              ? _confirmAndClearHistory
+              : null,
           icon: const Icon(Icons.delete_outline, size: 20),
           label: const Text('清空浏览历史'),
           style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
@@ -1160,12 +1401,6 @@ class _FavoritesPageState extends State<FavoritesPage>
     );
   }
 
-  // =====================================================
-  // 通用组件
-  // =====================================================
-
-  // Keep the controls scrollable when large text or the keyboard leaves little
-  // vertical space, while retaining an independently scrollable lazy gallery.
   Widget _buildCollectionLayout({
     required int hiddenCount,
     required Widget header,
@@ -1176,7 +1411,7 @@ class _FavoritesPageState extends State<FavoritesPage>
         children: [
           ConstrainedBox(
             constraints: BoxConstraints(
-              maxHeight: constraints.maxHeight * 0.55,
+              maxHeight: constraints.maxHeight * 0.45,
             ),
             child: SingleChildScrollView(
               child: Column(
@@ -1197,8 +1432,8 @@ class _FavoritesPageState extends State<FavoritesPage>
     );
   }
 
-  /// 补全式筛选输入框 + 标签芯片 + 建议下拉。
   Widget _buildSmartFilterInput({
+    required Object tapRegionGroup,
     required TextEditingController controller,
     required FocusNode focusNode,
     required List<String> chips,
@@ -1213,36 +1448,81 @@ class _FavoritesPageState extends State<FavoritesPage>
     required VoidCallback onDismissSuggestions,
     Widget? trailing,
   }) {
+    final suggestionOverlay = showSuggestions && suggestions.isNotEmpty
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
+            ),
+            child: ListView.builder(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              itemCount: suggestions.length,
+              itemBuilder: (context, index) {
+                final tag = suggestions[index];
+                final label = _displayLabelForTag(tag);
+                return ListTile(
+                  dense: true,
+                  title: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: label != tag
+                      ? Text(tag, maxLines: 1, overflow: TextOverflow.ellipsis)
+                      : null,
+                  onTap: () {
+                    onAdd(tag);
+                    onDismissSuggestions();
+                    controller.clear();
+                    focusNode.unfocus();
+                  },
+                );
+              },
+            ),
+          )
+        : null;
+
     return TextFieldTapRegion(
+      groupId: tapRegionGroup,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
-              controller: controller,
-              focusNode: focusNode,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                labelText: labelText,
-                hintText: hintText,
-                prefixIcon: const Icon(Icons.filter_list, size: 20),
-                suffixIcon: controller.text.isNotEmpty || chips.isNotEmpty
-                    ? IconButton(
-                        tooltip: clearTooltip,
-                        onPressed: onClear,
-                        icon: const Icon(Icons.clear),
-                      )
-                    : null,
+            FloatingSuggestionsField(
+              tapRegionGroupId: tapRegionGroup,
+              maxPanelHeight: 200,
+              suggestions: suggestionOverlay,
+              field: TextField(
+                controller: controller,
+                focusNode: focusNode,
+                groupId: tapRegionGroup,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  labelText: labelText,
+                  hintText: hintText,
+                  prefixIcon: const Icon(Icons.filter_list, size: 20),
+                  suffixIcon: controller.text.isNotEmpty || chips.isNotEmpty
+                      ? IconButton(
+                          tooltip: clearTooltip,
+                          onPressed: onClear,
+                          icon: const Icon(Icons.clear),
+                        )
+                      : null,
+                ),
+                onSubmitted: (value) {
+                  if (value.trim().isNotEmpty) {
+                    onAdd(value.trim());
+                    onDismissSuggestions();
+                    focusNode.unfocus();
+                  }
+                },
               ),
-              onSubmitted: (value) {
-                if (value.trim().isNotEmpty) {
-                  onAdd(value.trim());
-                  onDismissSuggestions();
-                  focusNode.unfocus();
-                }
-              },
             ),
             if (chips.isNotEmpty)
               Padding(
@@ -1254,7 +1534,13 @@ class _FavoritesPageState extends State<FavoritesPage>
                     children: List.generate(chips.length, (index) {
                       final tag = chips[index];
                       final label = _displayLabelForTag(tag);
+                      final palette = AppTheme.categoryPalette(
+                        context,
+                        _categoryForTag(tag),
+                      );
                       return InputChip(
+                        backgroundColor: palette.background,
+                        side: BorderSide(color: palette.border, width: 0.8),
                         label: ConstrainedBox(
                           constraints: BoxConstraints(
                             maxWidth: (constraints.maxWidth - 104).clamp(
@@ -1266,48 +1552,17 @@ class _FavoritesPageState extends State<FavoritesPage>
                             label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: palette.foreground),
                           ),
                         ),
                         tooltip: label,
                         onPressed: () => _showFilterTag(tag),
                         onDeleted: () => onRemove(index),
+                        deleteIconColor: palette.foreground,
                         deleteButtonTooltipMessage: '移除此筛选标签',
                       );
                     }),
                   ),
-                ),
-              ),
-            if (showSuggestions && suggestions.isNotEmpty)
-              Container(
-                constraints: const BoxConstraints(maxHeight: 200),
-                margin: const EdgeInsets.only(top: 8),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: Theme.of(context).colorScheme.outlineVariant,
-                  ),
-                ),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: EdgeInsets.zero,
-                  itemCount: suggestions.length,
-                  itemBuilder: (context, index) {
-                    final tag = suggestions[index];
-                    return ListTile(
-                      title: Text(
-                        _displayLabelForTag(tag),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      onTap: () {
-                        onAdd(tag);
-                        onDismissSuggestions();
-                        controller.clear();
-                        focusNode.unfocus();
-                      },
-                    );
-                  },
                 ),
               ),
             if (trailing != null)
@@ -1319,12 +1574,13 @@ class _FavoritesPageState extends State<FavoritesPage>
   }
 
   Future<void> _showFilterTag(String tag) {
+    final localized = _displayLabelForTag(tag);
     return showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('筛选标签'),
         scrollable: true,
-        content: SelectableText(_displayLabelForTag(tag)),
+        content: SelectableText(localized == tag ? tag : '$localized\n\n$tag'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -1344,9 +1600,14 @@ class _FavoritesPageState extends State<FavoritesPage>
   }
 
   Future<void> _showTagOptions(String tag) async {
+    final localized = _displayLabelForTag(tag);
+    final hasDistinct =
+        normalizeCompletionKey(localized.trim()) !=
+        normalizeCompletionKey(tag.trim());
     final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height * 0.8,
       ),
@@ -1355,13 +1616,22 @@ class _FavoritesPageState extends State<FavoritesPage>
           padding: const EdgeInsets.all(16.0),
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SelectableText(
-                _displayLabelForTag(tag),
+                localized,
                 style: Theme.of(context).textTheme.titleMedium,
               ),
-              const SizedBox(height: 16),
+              if (hasDistinct) ...[
+                const SizedBox(height: 2),
+                SelectableText(
+                  tag,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+              const SizedBox(height: 12),
               ListTile(
+                contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.search),
                 title: const Text('搜索此标签'),
                 onTap: () {
@@ -1369,15 +1639,18 @@ class _FavoritesPageState extends State<FavoritesPage>
                 },
               ),
               ListTile(
+                contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.copy),
-                title: const Text('复制标签'),
+                title: const Text('复制原始标签'),
+                subtitle: hasDistinct ? Text(tag) : null,
                 onTap: () {
                   Navigator.pop(context, 'copy');
                 },
               ),
               ListTile(
+                contentPadding: EdgeInsets.zero,
                 leading: Icon(
-                  Icons.delete,
+                  Icons.delete_outline,
                   color: Theme.of(context).colorScheme.error,
                 ),
                 title: Text(
@@ -1398,13 +1671,10 @@ class _FavoritesPageState extends State<FavoritesPage>
     switch (action) {
       case 'search':
         _searchTag(tag);
-        break;
       case 'copy':
         _copyTag(tag);
-        break;
       case 'remove':
-        _removeTag(tag);
-        break;
+        await _removeTag(tag);
     }
   }
 }

@@ -65,6 +65,50 @@ def _validate_text(value: str) -> None:
     value.encode("utf-8")
 
 
+def _candidate_sort_key(item: Candidate) -> tuple[int, int, str]:
+    if item.source == "wiki_other_name":
+        return (-item.score, 1, dart_lower(item.insert_value))
+    if item.source == "alias":
+        return (-item.score, 2, dart_lower(item.insert_value))
+    return (-item.score, 0, item.value)
+
+
+def select_bootstrap_suggestions(
+    normalized: Sequence[Candidate],
+    limit: int = 10,
+) -> list[Candidate]:
+    """Pick up to [limit] top-ranked suggestions with distinct insert tags.
+
+    If a tiny fixture has fewer than [limit] distinct insert values, backfill
+    remaining slots in rank order so the manifest length contract holds.
+    """
+    target = min(limit, len(normalized))
+    chosen: list[Candidate] = []
+    chosen_indices: set[int] = set()
+    seen_inserts: set[str] = set()
+    for skip_requests in (True, False):
+        for idx, item in enumerate(normalized):
+            if len(chosen) >= target:
+                break
+            if idx in chosen_indices:
+                continue
+            insert_key = dart_lower(item.insert_value)
+            if insert_key in seen_inserts:
+                continue
+            if skip_requests and insert_key.endswith("_request"):
+                continue
+            seen_inserts.add(insert_key)
+            chosen.append(item)
+            chosen_indices.add(idx)
+    if len(chosen) < target:
+        for idx, item in enumerate(normalized):
+            if len(chosen) >= target:
+                break
+            if idx not in chosen_indices:
+                chosen.append(item)
+    return chosen
+
+
 def normalize_candidates(records: Iterable[Candidate | tuple]) -> list[Candidate]:
     """Keep the highest score per lower-case (display, insert) pair.
 
@@ -92,7 +136,7 @@ def normalize_candidates(records: Iterable[Candidate | tuple]) -> list[Candidate
         previous = unique.get(key)
         if previous is None or score > previous.score:
             unique[key] = candidate
-    return sorted(unique.values(), key=lambda item: (-item.score, item.value))
+    return sorted(unique.values(), key=_candidate_sort_key)
 
 
 def _candidate_from_json(item: dict) -> Candidate:
@@ -332,7 +376,7 @@ def build_index(
         "count": len(normalized),
         "sourceSha256": file_sha256(source),
         "indexSha256": hashlib.sha256(binary).hexdigest(),
-        "suggestions": [_compact(item) for item in normalized[:10]],
+        "suggestions": [_compact(item) for item in select_bootstrap_suggestions(normalized, 10)],
     }
     index.parent.mkdir(parents=True, exist_ok=True)
     bootstrap.parent.mkdir(parents=True, exist_ok=True)

@@ -388,8 +388,9 @@ void main() {
         expect(find.text('元数据'), findsOneWidget);
         expect(find.text('高分辨率'), findsOneWidget);
 
-        await tester.ensureVisible(find.byTooltip('标签操作 highres'));
-        await tester.tap(find.byTooltip('标签操作 highres'));
+        final highresChip = find.byKey(const ValueKey('post_tag_chip_highres'));
+        await tester.ensureVisible(highresChip);
+        await tester.longPress(highresChip);
         await tester.pumpAndSettle();
         expect(find.text('取消收藏标签'), findsOneWidget);
       },

@@ -183,6 +183,18 @@ class CompletionIndexFormatTest(unittest.TestCase):
             ("tag", "different", "alias", 85, None),
         ])
 
+    def test_bootstrap_deduplicates_insert_tags_and_ranks_by_post_count(self):
+        candidates = indexer.normalize_candidates([
+            ("1girl", "1girl", "tag", 6500000, 0),
+            ("女の子", "1girl", "wiki_other_name", 6500000, 0),
+            ("单人女性", "1girl", "wiki_other_name", 6500000, 0),
+            ("highres", "highres", "tag", 5800000, 5),
+            ("高分辨率", "highres", "wiki_other_name", 5800000, 5),
+            ("!!!_read!!!", "!!!_read!!!", "tag", 1, 0),
+        ])
+        top = indexer.select_bootstrap_suggestions(candidates, 3)
+        self.assertEqual([item.value for item in top], ["1girl", "highres", "!!!_read!!!"])
+
     def test_empty_index_has_valid_sections(self):
         binary = indexer.pack_index([])
         self.assertEqual(len(binary), 26)

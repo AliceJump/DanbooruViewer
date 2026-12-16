@@ -1,3 +1,6 @@
+import 'completion_normalization.dart';
+import 'tag_script.dart';
+
 class SearchCompletionSuggestion {
   final String value;
   final String insertValue;
@@ -31,7 +34,67 @@ class SearchCompletionSuggestion {
 
 class CompletionTagInfo {
   final String label;
+  final String? zhLabel;
+  final String? jaLabel;
   final int? category;
+  final int? postCount;
 
-  const CompletionTagInfo({required this.label, this.category});
+  const CompletionTagInfo({
+    required this.label,
+    this.zhLabel,
+    this.jaLabel,
+    this.category,
+    this.postCount,
+  });
+
+  String? get _effectiveZhLabel {
+    if (zhLabel != null && zhLabel!.trim().isNotEmpty) return zhLabel;
+    if (classifyTagScript(label) == TagScript.chinese) return label;
+    return null;
+  }
+
+  String? get _effectiveJaLabel {
+    if (jaLabel != null && jaLabel!.trim().isNotEmpty) return jaLabel;
+    if (classifyTagScript(label) == TagScript.japanese) return label;
+    return null;
+  }
+
+  String? get _effectiveOtherNonAscii {
+    final script = classifyTagScript(label);
+    if (script != TagScript.english &&
+        script != TagScript.chinese &&
+        script != TagScript.japanese) {
+      return label;
+    }
+    return null;
+  }
+
+  /// Resolves the display text for [rawTag] according to [mode].
+  String resolveLabel(
+    String rawTag, [
+    TagDisplayMode mode = TagDisplayMode.zhThenJa,
+  ]) {
+    final zh = _effectiveZhLabel;
+    final ja = _effectiveJaLabel;
+    final other = _effectiveOtherNonAscii;
+    switch (mode) {
+      case TagDisplayMode.englishOnly:
+        return rawTag;
+      case TagDisplayMode.zhOnly:
+        return zh ?? rawTag;
+      case TagDisplayMode.zhThenJa:
+        return zh ?? ja ?? other ?? (label.isNotEmpty ? label : rawTag);
+      case TagDisplayMode.jaThenZh:
+        return ja ?? zh ?? other ?? (label.isNotEmpty ? label : rawTag);
+      case TagDisplayMode.bilingual:
+        final localized = zh ?? ja ?? other;
+        if (localized == null ||
+            localized.trim().isEmpty ||
+            normalizeCompletionKey(localized.trim()) ==
+                normalizeCompletionKey(rawTag.trim())) {
+          return rawTag;
+        }
+        return '$localized · $rawTag';
+    }
+  }
 }

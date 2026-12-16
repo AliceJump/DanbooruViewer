@@ -278,6 +278,8 @@ void main() {
       await _tab(tester, '历史 (1)');
       await tester.tap(find.text('清空浏览历史'));
       await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '清空'));
+      await tester.pumpAndSettle();
       expect(_tile('浏览记录作品 #2'), findsOneWidget);
       expect(find.text('更改未能保存，原有收藏和历史已保留，请重试。'), findsOneWidget);
       expect(fixture.preferences.getString('browsing_history_posts'), history);
