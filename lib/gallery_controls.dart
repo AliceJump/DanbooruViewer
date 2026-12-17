@@ -94,9 +94,9 @@ class _FloatingSuggestionsFieldState extends State<FloatingSuggestionsField> {
             child: TextFieldTapRegion(
               groupId: widget.tapRegionGroupId,
               child: Material(
-                elevation: 6,
-                shadowColor: Colors.black26,
-                borderRadius: BorderRadius.circular(12),
+                elevation: 12,
+                shadowColor: Colors.black38,
+                borderRadius: BorderRadius.circular(AppRadius.surface),
                 clipBehavior: Clip.antiAlias,
                 color: Theme.of(overlayContext).colorScheme.surface,
                 child: ConstrainedBox(
@@ -194,6 +194,12 @@ class GallerySearchPanel extends StatefulWidget {
 class _GallerySearchPanelState extends State<GallerySearchPanel> {
   final Object _tapRegionGroup = Object();
 
+  static OutlineInputBorder _searchBorder(Color color, double width) =>
+      OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.sheet),
+        borderSide: BorderSide(color: color, width: width),
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -208,7 +214,15 @@ class _GallerySearchPanelState extends State<GallerySearchPanel> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (widget.expanded) ...[
-              Text('探索作品', style: theme.textTheme.headlineSmall),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: BrandGradientMask(
+                  child: Text(
+                    galleryGreeting(DateTime.now()),
+                    style: theme.textTheme.headlineSmall,
+                  ),
+                ),
+              ),
               const SizedBox(height: AppSpacing.xs),
               Text(
                 '切换图源或从一个标签开始，找到喜欢的作品。',
@@ -235,6 +249,13 @@ class _GallerySearchPanelState extends State<GallerySearchPanel> {
                 decoration: InputDecoration(
                   labelText: '搜索...',
                   hintText: '标签、角色或作品名',
+                  contentPadding: const EdgeInsets.fromLTRB(20, 14, 8, 14),
+                  border: _searchBorder(theme.colorScheme.outlineVariant, 1),
+                  enabledBorder: _searchBorder(
+                    theme.colorScheme.outlineVariant,
+                    1,
+                  ),
+                  focusedBorder: _searchBorder(theme.colorScheme.primary, 2),
                   suffixIcon: ListenableBuilder(
                     listenable: widget.controller,
                     builder: (context, _) => Row(
@@ -248,8 +269,21 @@ class _GallerySearchPanelState extends State<GallerySearchPanel> {
                           ),
                         IconButton(
                           tooltip: '搜索作品',
-                          icon: const Icon(Icons.search),
                           onPressed: widget.onSearch,
+                          icon: const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: AppTheme.brandGradient,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Padding(
+                              padding: EdgeInsets.all(7),
+                              child: Icon(
+                                Icons.search,
+                                size: 20,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -387,14 +421,22 @@ class GallerySectionHeader extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (!compact) Text('浏览作品', style: theme.textTheme.titleMedium),
+                if (!compact) ...[
+                  Text('浏览作品', style: theme.textTheme.titleLarge),
+                  const SizedBox(height: 2),
+                ],
                 Text(
                   '$count 张作品',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: compact
-                      ? theme.textTheme.bodyMedium
-                      : theme.textTheme.bodySmall,
+                  style:
+                      (compact
+                              ? theme.textTheme.titleSmall
+                              : theme.textTheme.bodySmall)
+                          ?.copyWith(
+                            color: compact ? null : theme.colorScheme.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
                 ),
               ],
             ),
@@ -463,6 +505,102 @@ class GalleryRequestFeedback extends StatelessWidget {
             TextButton(onPressed: onRetry, child: const Text('重试加载')),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// A short greeting for the time of day shown above the search controls.
+String galleryGreeting(DateTime now) => switch (now.hour) {
+  < 5 => '夜深了',
+  < 11 => '早上好',
+  < 14 => '中午好',
+  < 18 => '下午好',
+  _ => '晚上好',
+};
+
+/// Tints a selected tile and pops a brand-colored check into its center.
+class GallerySelectionMark extends StatelessWidget {
+  const GallerySelectionMark({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    const check = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: AppTheme.brandGradient,
+        shape: BoxShape.circle,
+      ),
+      child: Padding(
+        padding: EdgeInsets.all(6),
+        child: Icon(Icons.check_rounded, size: 22, color: Colors.white),
+      ),
+    );
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.scrim.withValues(alpha: 0.42),
+      child: Center(
+        child: MediaQuery.disableAnimationsOf(context)
+            ? check
+            : TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0.3, end: 1),
+                duration: AppMotion.standard,
+                curve: AppMotion.spring,
+                builder: (context, scale, child) =>
+                    Transform.scale(scale: scale, child: child),
+                child: check,
+              ),
+      ),
+    );
+  }
+}
+
+/// Appears once the gallery is scrolled well past its first screen.
+class GalleryBackToTop extends StatelessWidget {
+  const GalleryBackToTop({
+    super.key,
+    required this.controller,
+    required this.onPressed,
+    this.threshold = 900,
+  });
+
+  final ScrollController controller;
+  final VoidCallback onPressed;
+  final double threshold;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : AppMotion.standard;
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, child) {
+        final visible =
+            controller.positions.length == 1 && controller.offset > threshold;
+        return ExcludeFocus(
+          excluding: !visible,
+          child: ExcludeSemantics(
+            excluding: !visible,
+            child: IgnorePointer(
+              ignoring: !visible,
+              child: AnimatedSlide(
+                offset: visible ? Offset.zero : const Offset(0, 0.5),
+                duration: duration,
+                curve: AppMotion.enter,
+                child: AnimatedOpacity(
+                  opacity: visible ? 1 : 0,
+                  duration: duration,
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      child: FloatingActionButton.small(
+        heroTag: null,
+        tooltip: '回到顶部',
+        onPressed: onPressed,
+        child: const Icon(Icons.vertical_align_top_rounded),
       ),
     );
   }

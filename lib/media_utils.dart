@@ -283,6 +283,8 @@ Widget cachedHighResImageOrPreview({
   double? height,
   ImageLoadingBuilder? loadingBuilder,
   ImageErrorWidgetBuilder? errorBuilder,
+  Widget? placeholder,
+  bool fadeIn = false,
 }) {
   final url = previewUrl ?? highResUrl;
   if (url == null || isVideoUrl(url)) {
@@ -295,6 +297,8 @@ Widget cachedHighResImageOrPreview({
     fit: fit,
     errorBuilder: errorBuilder,
     maxDecodeDimension: 1024,
+    placeholder: placeholder,
+    fadeIn: fadeIn,
   );
 }
 
@@ -308,6 +312,12 @@ class CachedMediaImage extends StatefulWidget {
   final String? previewUrl;
   final MediaImageProviderLoader? imageProviderLoader;
 
+  /// Shown while the first frame loads; defaults to a small spinner.
+  final Widget? placeholder;
+
+  /// Fades the decoded image in over whatever is painted behind it.
+  final bool fadeIn;
+
   const CachedMediaImage({
     super.key,
     required this.imageUrl,
@@ -318,6 +328,8 @@ class CachedMediaImage extends StatefulWidget {
     this.maxDecodeDimension = 4096,
     this.previewUrl,
     this.imageProviderLoader,
+    this.placeholder,
+    this.fadeIn = false,
   });
 
   @override
@@ -418,12 +430,23 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
         final provider = snapshot.data;
         if (provider != null) {
           _frame?.handoff();
-          return Image(
+          final image = Image(
             image: provider,
             width: widget.width,
             height: widget.height,
             fit: widget.fit,
             errorBuilder: widget.errorBuilder,
+          );
+          if (!widget.fadeIn || MediaQuery.disableAnimationsOf(context)) {
+            return image;
+          }
+          return TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 1),
+            duration: AppMotion.standard,
+            curve: Curves.easeOut,
+            builder: (context, opacity, child) =>
+                Opacity(opacity: opacity, child: child),
+            child: image,
           );
         }
 
@@ -467,12 +490,13 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
               const Icon(Icons.error);
         }
 
-        return const Center(
-          child: SizedBox.square(
-            dimension: 24,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-        );
+        return widget.placeholder ??
+            const Center(
+              child: SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            );
       },
     );
   }
@@ -529,6 +553,17 @@ class _PostThumbnailTileState extends State<PostThumbnailTile> {
   bool _hovered = false;
   bool _focused = false;
   bool _pressed = false;
+  bool? _skipEntrance;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Tiles created during a fast fling appear at once; fading them in would
+    // leave the gallery looking empty while it moves.
+    _skipEntrance ??=
+        MediaQuery.disableAnimationsOf(context) ||
+        Scrollable.recommendDeferredLoadingForContext(context);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -547,6 +582,7 @@ class _PostThumbnailTileState extends State<PostThumbnailTile> {
         ? Colors.white.withValues(alpha: 0.14)
         : null;
     final emphasized = widget.selected == true || keyboardFocus;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final image = Stack(
       fit: StackFit.expand,
       children: [
@@ -569,9 +605,12 @@ class _PostThumbnailTileState extends State<PostThumbnailTile> {
                   width: widget.width,
                   height: widget.height,
                   fit: widget.fit,
+                  placeholder: const SizedBox.expand(),
+                  fadeIn: true,
                   errorBuilder: (context, error, stackTrace) => Icon(
                     Icons.broken_image_outlined,
                     size: widget.errorIconSize,
+                    color: scheme.onSurfaceVariant,
                     semanticLabel: '预览加载失败',
                   ),
                 ),
@@ -623,35 +662,63 @@ class _PostThumbnailTileState extends State<PostThumbnailTile> {
       child: image,
     );
 
+    // A stable pseudo-random delay makes a screen of tiles ripple in rather
+    // than appear as one block.
+    final delay = (widget.heroTag.hashCode % 4).abs() * 0.1;
+    final skipEntrance = _skipEntrance ?? reduceMotion;
+    // Semantics stays outermost so the tile is described from its first
+    // frame, while it is still transparent.
     return Semantics(
       label: widget.semanticLabel,
       value: badge?.label,
       selected: widget.selected,
       button: widget.onTap != null,
-      child: Material(
-        color: scheme.surfaceContainerLow,
-        shape: RoundedRectangleBorder(
-          borderRadius:
-              widget.borderRadius ?? BorderRadius.circular(AppRadius.tile),
-          side: BorderSide(
-            color: emphasized ? scheme.primary : scheme.outlineVariant,
-            width: emphasized ? 2 : 0.5,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: skipEntrance ? 1 : 0, end: 1),
+        duration: skipEntrance ? Duration.zero : AppMotion.expressive,
+        curve: Interval(delay, 1, curve: AppMotion.enter),
+        builder: (context, progress, child) => Opacity(
+          opacity: progress,
+          alwaysIncludeSemantics: true,
+          child: Transform.translate(
+            offset: Offset(0, 18 * (1 - progress)),
+            child: child,
           ),
         ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: widget.onTap,
-          onLongPress: widget.onLongPress,
-          onHover: (value) {
-            if (mounted) setState(() => _hovered = value);
-          },
-          onFocusChange: (value) {
-            if (mounted) setState(() => _focused = value);
-          },
-          onHighlightChanged: (value) {
-            if (mounted) setState(() => _pressed = value);
-          },
-          child: content,
+        child: AnimatedScale(
+          scale: widget.selected == true
+              ? 0.94
+              : _pressed
+              ? 0.97
+              : 1,
+          duration: reduceMotion ? Duration.zero : AppMotion.quick,
+          curve: Curves.easeOut,
+          child: Material(
+            color: AppTheme.placeholderTint(context, widget.heroTag),
+            shape: RoundedRectangleBorder(
+              borderRadius:
+                  widget.borderRadius ?? BorderRadius.circular(AppRadius.tile),
+              side: BorderSide(
+                color: emphasized ? scheme.primary : scheme.outlineVariant,
+                width: emphasized ? 3 : 0.5,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: widget.onTap,
+              onLongPress: widget.onLongPress,
+              onHover: (value) {
+                if (mounted) setState(() => _hovered = value);
+              },
+              onFocusChange: (value) {
+                if (mounted) setState(() => _focused = value);
+              },
+              onHighlightChanged: (value) {
+                if (mounted) setState(() => _pressed = value);
+              },
+              child: content,
+            ),
+          ),
         ),
       ),
     );

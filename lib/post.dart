@@ -14,6 +14,10 @@ class Post {
   final int? imageWidth;
   final int? imageHeight;
 
+  /// A sharper grid thumbnail when the site offers one. Session-only: it is
+  /// not written by [toJson], so stored collections keep their schema.
+  final String? thumbnailUrl;
+
   Post({
     required this.id,
     required this.rating,
@@ -29,11 +33,26 @@ class Post {
     this.source,
     this.imageWidth,
     this.imageHeight,
+    this.thumbnailUrl,
   });
+
+  static String? _variantUrl(Object? mediaAsset, String type) {
+    if (mediaAsset is! Map) return null;
+    final variants = mediaAsset['variants'];
+    if (variants is! List) return null;
+    for (final variant in variants) {
+      if (variant is Map && variant['type'] == type) {
+        final url = variant['url'];
+        return url is String && url.isNotEmpty ? url : null;
+      }
+    }
+    return null;
+  }
 
   factory Post.fromJson(Map<String, dynamic> json) {
     return Post(
       id: json['id'],
+      thumbnailUrl: _variantUrl(json['media_asset'], '360x360'),
       // Older local records can contain only an ID. Keep them accessible
       // without inventing a rating or discarding the user's collection.
       rating: json['rating'] as String? ?? '',

@@ -1099,33 +1099,30 @@ class _MyHomePageState extends State<MyHomePage> {
         '${hiddenCount > 0 && _blocklist.isFiltering ? ' · 已屏蔽 $hiddenCount 张' : ''}';
     return AppBar(
       title: narrow
-          ? Tooltip(
-              message: _mobileChromeCollapsed ? summary : titleText,
-              child: Text(
-                _mobileChromeCollapsed ? summary : titleText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _mobileChromeCollapsed
-                    ? Theme.of(context).textTheme.titleSmall
-                    : null,
-              ),
-            )
-          : Row(
+          ? Row(
               children: [
-                ExcludeSemantics(
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(
-                      Icons.grid_view_rounded,
-                      size: 20,
-                      color: Theme.of(context).colorScheme.onPrimaryContainer,
+                if (!_mobileChromeCollapsed) ...[
+                  const BrandMark(size: 30),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: Tooltip(
+                    message: _mobileChromeCollapsed ? summary : titleText,
+                    child: Text(
+                      _mobileChromeCollapsed ? summary : titleText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _mobileChromeCollapsed
+                          ? Theme.of(context).textTheme.titleSmall
+                          : null,
                     ),
                   ),
                 ),
+              ],
+            )
+          : Row(
+              children: [
+                const BrandMark(),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -1246,8 +1243,8 @@ class _MyHomePageState extends State<MyHomePage> {
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(12),
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(AppRadius.surface),
         border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
       ),
       child: statusText != null
@@ -1523,46 +1520,58 @@ class _MyHomePageState extends State<MyHomePage> {
     }
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: _handleGalleryMetrics,
-      child: GalleryGrid(
-        controller: _scrollController,
-        onRefresh: () => _fetchPosts(isRefresh: true),
-        itemCount: _visiblePosts.length,
-        itemBuilder: (context, index) {
-          final post = _visiblePosts[index];
-          final isSelected = _selectedItems.contains(post.id);
-          return PostThumbnailTile(
-            key: ValueKey('post_${post.id}'),
-            previewUrl: post.previewFileUrl,
-            highResUrl: post.fileUrl ?? post.largeFileUrl,
-            heroTag: 'post_${post.id}',
-            semanticLabel: '作品 ${post.id}',
-            selected: _isMultiSelectMode ? isSelected : null,
-            onTap: () {
-              if (_isMultiSelectMode) {
-                _toggleSelection(post.id);
-              } else {
-                _navigateToDetail(post.id);
-              }
+      child: Stack(
+        children: [
+          GalleryGrid(
+            controller: _scrollController,
+            onRefresh: () => _fetchPosts(isRefresh: true),
+            itemCount: _visiblePosts.length,
+            aspectRatioOf: (index) {
+              final post = _visiblePosts[index];
+              return galleryTileAspectRatio(post.imageWidth, post.imageHeight);
             },
-            onLongPress: () {
-              if (!_isMultiSelectMode) _enterMultiSelectMode(post.id);
+            itemBuilder: (context, index) {
+              final post = _visiblePosts[index];
+              final isSelected = _selectedItems.contains(post.id);
+              return PostThumbnailTile(
+                key: ValueKey('post_${post.id}'),
+                previewUrl: post.thumbnailUrl ?? post.previewFileUrl,
+                highResUrl: post.fileUrl ?? post.largeFileUrl,
+                heroTag: 'post_${post.id}',
+                semanticLabel: '作品 ${post.id}',
+                selected: _isMultiSelectMode ? isSelected : null,
+                onTap: () {
+                  if (_isMultiSelectMode) {
+                    _toggleSelection(post.id);
+                  } else {
+                    _navigateToDetail(post.id);
+                  }
+                },
+                onLongPress: () {
+                  if (!_isMultiSelectMode) _enterMultiSelectMode(post.id);
+                },
+                overlay: isSelected ? const GallerySelectionMark() : null,
+              );
             },
-            overlay: isSelected
-                ? ColoredBox(
-                    color: Theme.of(
-                      context,
-                    ).colorScheme.scrim.withValues(alpha: 0.5),
-                    child: const Center(
-                      child: Icon(
-                        Icons.check_circle,
-                        size: 32,
-                        color: AppTheme.onMediaScrim,
-                      ),
-                    ),
-                  )
-                : null,
-          );
-        },
+          ),
+          Positioned(
+            right: 16,
+            bottom: 16,
+            child: GalleryBackToTop(
+              controller: _scrollController,
+              onPressed: () {
+                _setMobileChromeCollapsed(false);
+                _scrollController.animateTo(
+                  0,
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? const Duration(milliseconds: 1)
+                      : AppMotion.expressive,
+                  curve: AppMotion.enter,
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

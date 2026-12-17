@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
@@ -1242,6 +1244,9 @@ class _PostDetailPageState extends State<PostDetailPage>
         height: height,
         child: Stack(
           children: [
+            Positioned.fill(
+              child: _AmbientBackdrop(previewUrl: _currentPost?.previewFileUrl),
+            ),
             PageView.builder(
               key: _pagerKey,
               controller: _pageController,
@@ -1572,12 +1577,7 @@ class _PostDetailPageState extends State<PostDetailPage>
                           : () => _savePost(currentPostForTags.id),
                     ),
                   IconButton(
-                    icon: Icon(
-                      _isFavorite ? Icons.favorite : Icons.favorite_border,
-                      color: _isFavorite
-                          ? Theme.of(context).colorScheme.primary
-                          : null,
-                    ),
+                    icon: _FavoriteHeart(active: _isFavorite),
                     onPressed: _favoriteWritePending
                         ? null
                         : () => _toggleFavorite(currentPostForTags.id),
@@ -1696,4 +1696,161 @@ class _PostFactPill extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Fills the area behind the media with a blurred, dimmed copy of the
+/// artwork so each post colors its own page.
+class _AmbientBackdrop extends StatelessWidget {
+  const _AmbientBackdrop({required this.previewUrl});
+
+  final String? previewUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = previewUrl;
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: RepaintBoundary(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ColoredBox(color: scheme.surfaceContainer),
+              AnimatedSwitcher(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : AppMotion.expressive,
+                child: url == null || isVideoUrl(url)
+                    ? const SizedBox.expand()
+                    : SizedBox.expand(
+                        key: ValueKey(url),
+                        child: ClipRect(
+                          child: ImageFiltered(
+                            imageFilter: ui.ImageFilter.blur(
+                              sigmaX: 32,
+                              sigmaY: 32,
+                              tileMode: TileMode.clamp,
+                            ),
+                            child: Transform.scale(
+                              scale: 1.3,
+                              child: CachedMediaImage(
+                                imageUrl: url,
+                                fit: BoxFit.cover,
+                                maxDecodeDimension: 96,
+                                placeholder: const SizedBox.expand(),
+                                fadeIn: true,
+                                errorBuilder: (context, error, stackTrace) =>
+                                    const SizedBox.expand(),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+              ColoredBox(
+                color: scheme.surface.withValues(alpha: dark ? 0.45 : 0.3),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The favorite icon; becoming a favorite bounces it and throws a ring of
+/// brand-colored sparks.
+class _FavoriteHeart extends StatefulWidget {
+  const _FavoriteHeart({required this.active});
+
+  final bool active;
+
+  @override
+  State<_FavoriteHeart> createState() => _FavoriteHeartState();
+}
+
+class _FavoriteHeartState extends State<_FavoriteHeart>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 560),
+  );
+  late final Animation<double> _scale = TweenSequence<double>([
+    TweenSequenceItem(
+      tween: Tween(
+        begin: 1.0,
+        end: 0.7,
+      ).chain(CurveTween(curve: Curves.easeOut)),
+      weight: 18,
+    ),
+    TweenSequenceItem(
+      tween: Tween(
+        begin: 0.7,
+        end: 1.0,
+      ).chain(CurveTween(curve: Curves.elasticOut)),
+      weight: 82,
+    ),
+  ]).animate(_controller);
+
+  @override
+  void didUpdateWidget(_FavoriteHeart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active &&
+        !oldWidget.active &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _controller.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = Icon(
+      widget.active ? Icons.favorite : Icons.favorite_border,
+      color: widget.active ? AppTheme.favorite : null,
+    );
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) => CustomPaint(
+        painter: _controller.isAnimating
+            ? _SparkPainter(_controller.value)
+            : null,
+        child: Transform.scale(scale: _scale.value, child: child),
+      ),
+      child: icon,
+    );
+  }
+}
+
+class _SparkPainter extends CustomPainter {
+  const _SparkPainter(this.progress);
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final travel = Curves.easeOutCubic.transform(progress);
+    final fade = (1 - progress).clamp(0.0, 1.0);
+    final radius = size.shortestSide * (0.55 + 0.75 * travel);
+    for (var index = 0; index < 8; index++) {
+      final angle = index * math.pi / 4 + math.pi / 8;
+      final color = AppTheme.brandColors[index % AppTheme.brandColors.length];
+      canvas.drawCircle(
+        center + Offset(math.cos(angle), math.sin(angle)) * radius,
+        2.4 * fade + 0.4,
+        Paint()..color = color.withValues(alpha: fade),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SparkPainter oldDelegate) =>
+      oldDelegate.progress != progress;
 }

@@ -20,19 +20,24 @@ license. No executable skill dependency is added to the application.
 
 ## Product direction
 
-DanbooruViewer is a content browsing tool. Keep images prominent, filtering
-predictable, feedback local to the operation, and controls useful with a mouse,
-keyboard or touch. Preserve the existing flat Material 3 light/dark palette,
-teal accent and system fonts. Avoid extra remote font requests, decorative hero
-sections and new state-management dependencies.
+DanbooruViewer is a content browsing tool whose content is artwork, so the
+interface is designed to show it off and to be a pleasure to use, not only to
+get out of the way. The visual identity ("Aurora") is an ink-dark and
+lilac-light pair of Material 3 themes around a violet primary, with a sakura
+pink → violet → sky cyan brand gradient reserved for the mark, the search
+action, the greeting, empty states and selection. Shapes are generous: pill
+buttons and chips, 14-pixel tiles, 20-pixel cards, 28-pixel sheets. System
+fonts are kept, with heavier weights for hierarchy. Filtering stays
+predictable, feedback stays local to the operation, and controls remain usable
+with a mouse, keyboard or touch.
 
-The skill's broad "image gallery" design-system query returned a generic
-marketing layout. A narrower "file manager image browsing" query returned a
-tool-oriented reference. Only the relevant low-decoration, content-priority and
-fast-feedback guidance was used; the generated landing-page sections were not
-adopted. Implementation guidance came from explicit Flutter and UX searches for
-responsive constraints, lazy lists, asynchronous errors and compact-label
-overflow. Flutter 3.38.9 remains the project runtime.
+The owner asked for this direction on 2026-12-17 in place of the earlier flat,
+teal, low-decoration brief. That brief's behavior rules (responsive
+breakpoints, chrome collapsing, request handling, accessibility) still apply
+and are described below; its palette and "no decoration" rule do not.
+
+Flutter 3.38.9 remains the project runtime, and no runtime dependency or
+remote font was added for the redesign.
 
 ## Components and layout
 
@@ -96,12 +101,43 @@ areas. SafeArea protects bottom controls.
 
 ## Visual tokens and shared feedback
 
-`AppSpacing` and `AppRadius` in `lib/app_theme.dart` hold the spacing scale and
-corner radii; new layout code uses them instead of literal numbers. Buttons,
-dialogs, bottom sheets, popup menus and snack bars are themed once in
-`AppTheme` so pages do not restyle them locally. Selected filter chips use the
-teal `secondaryContainer`, because the previous near-white selected fill was
-hard to tell from an unselected chip.
+`AppSpacing`, `AppRadius` and `AppMotion` in `lib/app_theme.dart` hold the
+spacing scale, corner radii and motion timings; new layout code uses them
+instead of literal numbers. Buttons, dialogs, bottom sheets, popup menus and
+snack bars are themed once in `AppTheme` so pages do not restyle them locally.
+`BrandMark` and `BrandGradientMask` apply the brand gradient.
+
+## Gallery
+
+`GalleryGrid` is a waterfall: `GalleryMasonryDelegate` gives each tile its
+post's width-to-height ratio (bounded to 0.56–1.6 by
+`galleryTileAspectRatio`) and places it in the shortest column. It is a
+`SliverGridDelegate`, so the grid is still a lazy `GridView`; posts without
+dimensions are square and reproduce the old regular grid. Tile tops are
+non-decreasing in index order, which is what lets the layout binary search the
+visible range.
+
+A loading tile shows a stable pastel tint derived from its hero tag, so a page
+of loading posts reads as a colored mosaic rather than a wall of spinners; the
+image then fades in. Tiles rise and fade in with a small staggered delay,
+shrink slightly while pressed, and shrink further with a gradient check when
+selected. Tiles created during a fast fling skip the entrance so the gallery
+never looks empty while moving, and all of it is disabled under reduced
+motion. The tile's `Semantics` wraps the animation, so it is described to
+assistive technology from its first, still transparent, frame.
+
+Danbooru grid thumbnails use the `360x360` media variant when the API provides
+it (`Post.thumbnailUrl`). It is session-only and is not written to stored
+collections. A back-to-top button appears after about one screen of scrolling;
+it is excluded from pointer, focus and semantics while hidden. The sidebar
+greets by time of day (`galleryGreeting`).
+
+## Detail page atmosphere
+
+The area behind the media shows a blurred, dimmed copy of the post's preview
+(`_AmbientBackdrop`), cross-fading between posts, so each artwork colors its
+own page. Becoming a favorite bounces the heart and throws a ring of
+brand-colored sparks; the favorite color is a fixed warm pink.
 
 Controls drawn on top of artwork (`AppTheme.mediaScrim` / `onMediaScrim`) stay
 dark with light content in both themes: the media behind them can be any color,

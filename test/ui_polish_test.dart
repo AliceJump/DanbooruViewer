@@ -7,6 +7,7 @@ import 'package:danbooru_viewer/app_theme.dart';
 import 'package:danbooru_viewer/favorites_manager.dart';
 import 'package:danbooru_viewer/favorites_page.dart';
 import 'package:danbooru_viewer/full_screen_image_page.dart';
+import 'package:danbooru_viewer/gallery_controls.dart';
 import 'package:danbooru_viewer/main.dart';
 import 'package:danbooru_viewer/media_utils.dart';
 import 'package:danbooru_viewer/network/app_network_service.dart';
@@ -368,6 +369,143 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.text('打开'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('greeting follows the time of day', () {
+    String at(int hour) => galleryGreeting(DateTime(2026, 1, 1, hour));
+    expect(at(2), '夜深了');
+    expect(at(8), '早上好');
+    expect(at(12), '中午好');
+    expect(at(16), '下午好');
+    expect(at(21), '晚上好');
+  });
+
+  test('sharper grid thumbnail is read but never persisted', () {
+    final post = Post.fromJson({
+      'id': 1,
+      'rating': 'g',
+      'tag_string': 'a',
+      'preview_file_url': 'https://cdn.test/180.jpg',
+      'media_asset': {
+        'variants': [
+          {'type': '180x180', 'url': 'https://cdn.test/180.jpg'},
+          {'type': '360x360', 'url': 'https://cdn.test/360.jpg'},
+        ],
+      },
+    });
+    expect(post.thumbnailUrl, 'https://cdn.test/360.jpg');
+    expect(post.toJson().values, isNot(contains('https://cdn.test/360.jpg')));
+    expect(
+      Post.fromJson({
+        'id': 2,
+        'rating': 'g',
+        'media_asset': 'bad',
+      }).thumbnailUrl,
+      isNull,
+    );
+    expect(Post.fromJson({'id': 3}).thumbnailUrl, isNull);
+  });
+
+  testWidgets('back-to-top appears after scrolling and is inert before', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    var presses = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              ListView.builder(
+                controller: controller,
+                itemCount: 100,
+                itemBuilder: (context, index) =>
+                    SizedBox(height: 60, child: Text('row $index')),
+              ),
+              Positioned(
+                right: 16,
+                bottom: 16,
+                child: GalleryBackToTop(
+                  controller: controller,
+                  onPressed: () => presses++,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final button = find.byTooltip('回到顶部');
+    bool inert() => tester
+        .widget<IgnorePointer>(
+          find.ancestor(of: button, matching: find.byType(IgnorePointer)).first,
+        )
+        .ignoring;
+    expect(inert(), isTrue);
+    await tester.tap(button, warnIfMissed: false);
+    expect(presses, 0);
+
+    controller.jumpTo(1200);
+    await tester.pumpAndSettle();
+    expect(inert(), isFalse);
+    await tester.tap(button);
+    expect(presses, 1);
+
+    controller.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(inert(), isTrue);
+  });
+
+  testWidgets('home gallery lays posts out by their proportions', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(375, 812);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: MyHomePage(
+          title: 'Danbooru Viewer',
+          fetchPosts: (_) async => http.Response(
+            jsonEncode([
+              {
+                'id': 1,
+                'rating': 'g',
+                'tag_string': 'a',
+                'image_width': 1000,
+                'image_height': 2000,
+              },
+              {
+                'id': 2,
+                'rating': 'g',
+                'tag_string': 'a',
+                'image_width': 1000,
+                'image_height': 1000,
+              },
+            ]),
+            200,
+          ),
+          completionService: FakeCompletionService(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final tall = tester.getSize(find.byKey(const ValueKey('post_1')));
+    final square = tester.getSize(find.byKey(const ValueKey('post_2')));
+    expect(tall.width, square.width);
+    expect(tall.height, closeTo(tall.width / 0.56, 0.01));
+    expect(square.height, square.width);
     expect(tester.takeException(), isNull);
   });
 }

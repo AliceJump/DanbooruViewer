@@ -1010,6 +1010,15 @@ class _FavoritesPageState extends State<FavoritesPage>
     );
   }
 
+  static double _tileAspectRatio(Map<String, dynamic> post) {
+    final width = post['image_width'];
+    final height = post['image_height'];
+    return galleryTileAspectRatio(
+      width is num ? width : null,
+      height is num ? height : null,
+    );
+  }
+
   Widget _buildPostsTab() {
     final matchingPosts = _filterPosts(_favoritePosts, _favFilterChips);
     final filteredPosts = _visiblePosts(matchingPosts);
@@ -1055,6 +1064,7 @@ class _FavoritesPageState extends State<FavoritesPage>
             )
           : GalleryGrid(
               itemCount: filteredPosts.length,
+              aspectRatioOf: (index) => _tileAspectRatio(filteredPosts[index]),
               itemBuilder: (context, index) {
                 final post = filteredPosts[index];
                 final previewUrl = post['preview_file_url'] as String?;
@@ -1093,7 +1103,7 @@ class _FavoritesPageState extends State<FavoritesPage>
                         child: const Icon(
                           Icons.favorite,
                           size: 16,
-                          color: AppTheme.onMediaScrim,
+                          color: AppTheme.favorite,
                         ),
                       ),
                     ),
@@ -1386,6 +1396,8 @@ class _FavoritesPageState extends State<FavoritesPage>
             )
           : GalleryGrid(
               itemCount: filteredHistory.length,
+              aspectRatioOf: (index) =>
+                  _tileAspectRatio(filteredHistory[index]),
               itemBuilder: (context, index) {
                 final post = filteredHistory[index];
                 final previewUrl = post['preview_file_url'] as String?;
