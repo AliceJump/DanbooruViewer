@@ -814,7 +814,6 @@ class _PostDetailPageState extends State<PostDetailPage>
   }
 
   Widget _buildTagSection(
-    String title,
     int sectionCategory,
     String? tags,
     BuildContext context,
@@ -844,7 +843,7 @@ class _PostDetailPageState extends State<PostDetailPage>
               ),
               const SizedBox(width: 6),
               Text(
-                title,
+                headerPalette.displayName,
                 style: Theme.of(context).textTheme.labelLarge?.copyWith(
                   color: headerPalette.foreground,
                   fontWeight: FontWeight.w600,
@@ -1424,8 +1423,46 @@ class _PostDetailPageState extends State<PostDetailPage>
     );
   }
 
+  /// Size, rating and file type, for whichever of them the record carries.
+  List<({IconData icon, String label})> _postFacts(Post post) {
+    final facts = <({IconData icon, String label})>[];
+    final width = post.imageWidth;
+    final height = post.imageHeight;
+    if (width != null && height != null && width > 0 && height > 0) {
+      facts.add((icon: Icons.aspect_ratio, label: '$width × $height'));
+    }
+    final ratingCode = post.rating.trim().toLowerCase();
+    for (final rating in widget.site.ratingDefinitions) {
+      if (rating.code == ratingCode) {
+        facts.add((icon: Icons.shield_outlined, label: rating.label));
+        break;
+      }
+    }
+    final source = post.fileUrl ?? post.largeFileUrl;
+    if (source != null) {
+      final badge = postMediaBadge(source);
+      final path = Uri.tryParse(source)?.path ?? source;
+      final dot = path.lastIndexOf('.');
+      final extension = dot < 0 || path.length - dot > 6
+          ? null
+          : path.substring(dot + 1).toUpperCase();
+      if (badge != null) {
+        facts.add((
+          icon: badge.icon,
+          label: extension == null || badge.label == extension
+              ? badge.label
+              : '${badge.label} · $extension',
+        ));
+      } else if (extension != null && extension.isNotEmpty) {
+        facts.add((icon: Icons.image_outlined, label: extension));
+      }
+    }
+    return facts;
+  }
+
   List<Widget> _buildInfoItems(Post post, TagDisplayMode displayMode) {
     final sections = _resolvedTagSections(post);
+    final facts = _postFacts(post);
     return [
       TagBlocklistStatus(
         hiddenCount: widget.posts.length - _posts.length,
@@ -1444,12 +1481,24 @@ class _PostDetailPageState extends State<PostDetailPage>
           ],
         ),
       ),
+      if (facts.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: 6,
+            children: [
+              for (final fact in facts)
+                _PostFactPill(icon: fact.icon, label: fact.label),
+            ],
+          ),
+        ),
       _buildLinkButtons(post),
-      _buildTagSection('作者', 1, sections.artist, context, displayMode),
-      _buildTagSection('版权', 3, sections.copyright, context, displayMode),
-      _buildTagSection('角色', 4, sections.character, context, displayMode),
-      _buildTagSection('普通', 0, sections.general, context, displayMode),
-      _buildTagSection('元数据', 5, sections.meta, context, displayMode),
+      _buildTagSection(1, sections.artist, context, displayMode),
+      _buildTagSection(3, sections.copyright, context, displayMode),
+      _buildTagSection(4, sections.character, context, displayMode),
+      _buildTagSection(0, sections.general, context, displayMode),
+      _buildTagSection(5, sections.meta, context, displayMode),
     ];
   }
 
@@ -1603,6 +1652,48 @@ class _PostDetailPageState extends State<PostDetailPage>
           ),
         );
       },
+    );
+  }
+}
+
+class _PostFactPill extends StatelessWidget {
+  const _PostFactPill({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(6, 3, 8, 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ExcludeSemantics(
+              child: Icon(
+                icon,
+                size: 14,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

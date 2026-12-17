@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:video_player/video_player.dart';
 
+import 'app_theme.dart';
 import 'media_image_frame.dart';
 import 'media_utils.dart';
 import 'media_video_session.dart';
@@ -67,6 +68,7 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
   int _generation = 0;
   bool _isZoomed = false;
   bool _chromeVisible = true;
+  final FocusNode _pageFocusNode = FocusNode(debugLabel: 'full screen media');
 
   Post? get _post => _posts.elementAtOrNull(_index);
   String? get _preview =>
@@ -195,6 +197,7 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
     _video.removeListener(_mediaChanged);
     _video.dispose();
     _pageController.dispose();
+    _pageFocusNode.dispose();
     super.dispose();
   }
 
@@ -353,6 +356,8 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
 
   void _toggleChrome() {
     setState(() => _chromeVisible = !_chromeVisible);
+    // Hidden chrome is excluded from focus; keep Esc and arrow keys working.
+    if (!_chromeVisible) _pageFocusNode.requestFocus();
   }
 
   void _close() {
@@ -615,6 +620,7 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
         const SingleActivator(LogicalKeyboardKey.arrowRight): () => _move(1),
       },
       child: Focus(
+        focusNode: _pageFocusNode,
         autofocus: true,
         child: PopScope<int>(
           canPop: false,
@@ -625,40 +631,36 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
             backgroundColor: Colors.black,
             appBar: PreferredSize(
               preferredSize: const Size.fromHeight(kToolbarHeight),
-              child: IgnorePointer(
-                ignoring: !showControls,
-                child: AnimatedOpacity(
-                  opacity: showControls ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 160),
-                  child: AppBar(
-                    backgroundColor: Colors.black54,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    leading: IconButton(
-                      tooltip: '关闭全屏 (Esc)',
-                      onPressed: _close,
-                      icon: const Icon(Icons.close),
-                    ),
-                    title: Text(
-                      _post == null ? '查看媒体' : '#${_post!.id}',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    actions: [
-                      if (widget.posts != null)
-                        IconButton(
-                          tooltip: '管理标签屏蔽',
-                          icon: const Icon(Icons.filter_alt_outlined),
-                          onPressed: _manageBlocklist,
-                        ),
-                      IconButton(
-                        tooltip: '保存原图或视频',
-                        onPressed: source == null
-                            ? null
-                            : () => _saveSource(postId, source),
-                        icon: const Icon(Icons.download_outlined),
-                      ),
-                    ],
+              child: _MediaChrome(
+                visible: showControls,
+                child: AppBar(
+                  backgroundColor: Colors.black54,
+                  foregroundColor: AppTheme.onMediaScrim,
+                  elevation: 0,
+                  leading: IconButton(
+                    tooltip: '关闭全屏 (Esc)',
+                    onPressed: _close,
+                    icon: const Icon(Icons.close),
                   ),
+                  title: Text(
+                    _post == null ? '查看媒体' : '#${_post!.id}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  actions: [
+                    if (widget.posts != null)
+                      IconButton(
+                        tooltip: '管理标签屏蔽',
+                        icon: const Icon(Icons.filter_alt_outlined),
+                        onPressed: _manageBlocklist,
+                      ),
+                    IconButton(
+                      tooltip: '保存原图或视频',
+                      onPressed: source == null
+                          ? null
+                          : () => _saveSource(postId, source),
+                      icon: const Icon(Icons.download_outlined),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -679,53 +681,49 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
                     bottom: _isVideo ? 88 : 12,
                     child: SafeArea(
                       top: false,
-                      child: IgnorePointer(
-                        ignoring: !showControls,
-                        child: AnimatedOpacity(
-                          opacity: showControls ? 1.0 : 0.0,
-                          duration: const Duration(milliseconds: 160),
-                          child: Center(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.62),
-                                borderRadius: BorderRadius.circular(24),
+                      child: _MediaChrome(
+                        visible: showControls,
+                        child: Center(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: AppTheme.mediaScrim,
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
                               ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      tooltip: '上一张 (←)',
-                                      color: Colors.white,
-                                      visualDensity: VisualDensity.compact,
-                                      onPressed: _index == 0
-                                          ? null
-                                          : () => _move(-1),
-                                      icon: const Icon(Icons.chevron_left),
-                                    ),
-                                    Flexible(
-                                      child: Text(
-                                        '${_index + 1} / $_count',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 13,
-                                        ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: '上一张 (←)',
+                                    color: AppTheme.onMediaScrim,
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: _index == 0
+                                        ? null
+                                        : () => _move(-1),
+                                    icon: const Icon(Icons.chevron_left),
+                                  ),
+                                  Flexible(
+                                    child: Text(
+                                      '${_index + 1} / $_count',
+                                      style: const TextStyle(
+                                        color: AppTheme.onMediaScrim,
+                                        fontSize: 13,
                                       ),
                                     ),
-                                    IconButton(
-                                      tooltip: '下一张 (→)',
-                                      color: Colors.white,
-                                      visualDensity: VisualDensity.compact,
-                                      onPressed: _index + 1 >= _count
-                                          ? null
-                                          : () => _move(1),
-                                      icon: const Icon(Icons.chevron_right),
-                                    ),
-                                  ],
-                                ),
+                                  ),
+                                  IconButton(
+                                    tooltip: '下一张 (→)',
+                                    color: AppTheme.onMediaScrim,
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: _index + 1 >= _count
+                                        ? null
+                                        : () => _move(1),
+                                    icon: const Icon(Icons.chevron_right),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
@@ -735,6 +733,35 @@ class _FullScreenImagePageState extends State<FullScreenImagePage>
                   ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Fades media chrome and removes it from pointer, focus and accessibility
+/// interaction while hidden.
+class _MediaChrome extends StatelessWidget {
+  const _MediaChrome({required this.visible, required this.child});
+
+  final bool visible;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ExcludeFocus(
+      excluding: !visible,
+      child: ExcludeSemantics(
+        excluding: !visible,
+        child: IgnorePointer(
+          ignoring: !visible,
+          child: AnimatedOpacity(
+            opacity: visible ? 1.0 : 0.0,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 160),
+            child: child,
           ),
         ),
       ),

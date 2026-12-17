@@ -145,6 +145,13 @@ class _TagBlocklistPageState extends State<TagBlocklistPage> {
             child: AnimatedBuilder(
               animation: store,
               builder: (context, _) {
+                if (!store.loaded && store.loadError == null) {
+                  return const Center(
+                    child: CircularProgressIndicator(
+                      semanticsLabel: '正在读取屏蔽规则',
+                    ),
+                  );
+                }
                 final query = TagBlocklist.canonicalTag(_search.text);
                 final tags = store.tags
                     .where((tag) => tag.contains(query))

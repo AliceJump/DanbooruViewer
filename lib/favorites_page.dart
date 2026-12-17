@@ -19,19 +19,6 @@ import 'tag_blocklist.dart';
 import 'tag_blocklist_page.dart';
 import 'tag_display_preferences.dart';
 
-/// Danbooru tag category display names (0=general, 1=artist, 3=copyright,
-/// 4=character, 5=meta).
-const Map<int, String> _favCategoryNames = {
-  0: '通用',
-  1: '作者',
-  3: '作品',
-  4: '角色',
-  5: '元数据',
-};
-
-/// Preferred display order for category groups.
-const List<int> _favCategoryOrder = [4, 1, 3, 0, 5];
-
 class FavoritesPage extends StatefulWidget {
   final Map<String, String> completionDisplayByValue;
   final Map<String, int> completionCategoryByValue;
@@ -71,6 +58,9 @@ class _FavoritesPageState extends State<FavoritesPage>
   List<String> _favoriteTags = [];
   List<Map<String, dynamic>> _browsingHistory = [];
   bool _isLoading = true;
+  // Reloads after the first successful read keep the lists and their scroll
+  // positions mounted instead of replacing the page with a spinner.
+  bool _hasLoadedData = false;
   int _dataGeneration = 0;
   String? _loadError;
   bool _isLegacyRecoveryError = false;
@@ -175,6 +165,7 @@ class _FavoritesPageState extends State<FavoritesPage>
     setState(() {
       _activeSite = site;
       _favoritesManager = FavoritesManager.forSite(site);
+      _hasLoadedData = false;
       _tagPreviewPosts.clear();
       _tagPreviewLoading.clear();
       _tagPreviewFailed.clear();
@@ -343,6 +334,7 @@ class _FavoritesPageState extends State<FavoritesPage>
         }
       }
       setState(() {
+        _hasLoadedData = true;
         _favoritePosts = posts;
         _favoriteTags = tags;
         _browsingHistory = history;
@@ -356,6 +348,7 @@ class _FavoritesPageState extends State<FavoritesPage>
     } catch (error) {
       if (mounted && generation == _dataGeneration) {
         setState(() {
+          _hasLoadedData = false;
           _isLegacyRecoveryError = error is LegacyFavoritesRecoveryException;
           _loadError = error is LegacyFavoritesRecoveryException
               ? error.toString()
@@ -522,9 +515,9 @@ class _FavoritesPageState extends State<FavoritesPage>
     }
 
     final ordered = [
-      ..._favCategoryOrder.map((c) => c),
+      ...AppTheme.tagCategoryOrder,
       ...byCategory.keys.where(
-        (c) => c != null && !_favCategoryOrder.contains(c),
+        (c) => c != null && !AppTheme.tagCategoryOrder.contains(c),
       ),
       null,
     ];
@@ -534,7 +527,7 @@ class _FavoritesPageState extends State<FavoritesPage>
       if (items == null || items.isEmpty) continue;
       final name = category == null
           ? '未分类'
-          : _favCategoryNames[category] ?? '分类 $category';
+          : AppTheme.categoryDisplayName(category);
       rows.add(name);
       rows.addAll(items);
     }
@@ -939,7 +932,7 @@ class _FavoritesPageState extends State<FavoritesPage>
           ),
           body: SafeArea(
             top: false,
-            child: _isLoading
+            child: _isLoading && !_hasLoadedData
                 ? const Center(child: CircularProgressIndicator())
                 : _loadError != null
                 ? GalleryEmptyState(
@@ -992,12 +985,23 @@ class _FavoritesPageState extends State<FavoritesPage>
                       ],
                     ),
                   )
-                : TabBarView(
-                    controller: _tabController,
+                : Stack(
                     children: [
-                      _buildPostsTab(),
-                      _buildTagsTab(),
-                      _buildHistoryTab(),
+                      TabBarView(
+                        controller: _tabController,
+                        children: [
+                          _buildPostsTab(),
+                          _buildTagsTab(),
+                          _buildHistoryTab(),
+                        ],
+                      ),
+                      if (_isLoading)
+                        const Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: LinearProgressIndicator(minHeight: 2),
+                        ),
                     ],
                   ),
           ),
@@ -1082,14 +1086,14 @@ class _FavoritesPageState extends State<FavoritesPage>
                       icon: Container(
                         width: 28,
                         height: 28,
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.46),
+                        decoration: const BoxDecoration(
+                          color: AppTheme.mediaScrim,
                           shape: BoxShape.circle,
                         ),
                         child: const Icon(
                           Icons.favorite,
                           size: 16,
-                          color: Colors.white,
+                          color: AppTheme.onMediaScrim,
                         ),
                       ),
                     ),
@@ -1120,10 +1124,10 @@ class _FavoritesPageState extends State<FavoritesPage>
             child: Row(
               children: [
                 _buildTagCategoryChip(null, '全部'),
-                for (final category in _favCategoryOrder)
+                for (final category in AppTheme.tagCategoryOrder)
                   _buildTagCategoryChip(
                     category,
-                    _favCategoryNames[category] ?? '分类 $category',
+                    AppTheme.categoryDisplayName(category),
                   ),
               ],
             ),

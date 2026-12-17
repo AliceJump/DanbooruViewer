@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'app_theme.dart';
 import 'backup_io.dart';
 import 'booru_site.dart';
 import 'favorites_manager.dart';
@@ -9,6 +10,7 @@ import 'network/network_settings_page.dart';
 import 'tag_blocklist.dart';
 import 'tag_blocklist_page.dart';
 import 'tag_display_preferences.dart';
+import 'theme_preferences.dart';
 
 Future<void> copyCollectionBackup(
   BuildContext context, {
@@ -346,24 +348,31 @@ class AppSettingsPage extends StatelessWidget {
     super.key,
     this.blocklist,
     this.tagDisplayPreferences,
+    this.themePreferences,
     this.site = BooruSite.danbooru,
   });
 
   final TagBlocklist? blocklist;
   final TagDisplayPreferences? tagDisplayPreferences;
+  final ThemePreferences? themePreferences;
   final BooruSite site;
 
-  void _showTagDisplayModeSheet(
-    BuildContext context,
-    TagDisplayPreferences prefs,
-  ) {
+  void _showChoiceSheet<T>(
+    BuildContext context, {
+    required String title,
+    required List<T> values,
+    required T selected,
+    required String Function(T) titleOf,
+    required String Function(T) subtitleOf,
+    required ValueChanged<T> onSelected,
+  }) {
     showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+          padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -371,26 +380,24 @@ class AppSettingsPage extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
                 child: Text(
-                  '标签显示语言',
+                  title,
                   style: Theme.of(sheetContext).textTheme.titleMedium,
                 ),
               ),
-              RadioGroup<TagDisplayMode>(
-                groupValue: prefs.mode,
-                onChanged: (selected) {
-                  if (selected != null) {
-                    prefs.setMode(selected);
-                  }
+              RadioGroup<T>(
+                groupValue: selected,
+                onChanged: (value) {
+                  if (value != null) onSelected(value);
                   Navigator.pop(sheetContext);
                 },
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final mode in TagDisplayMode.values)
-                      RadioListTile<TagDisplayMode>(
-                        value: mode,
-                        title: Text(mode.title),
-                        subtitle: Text(mode.subtitle),
+                    for (final value in values)
+                      RadioListTile<T>(
+                        value: value,
+                        title: Text(titleOf(value)),
+                        subtitle: Text(subtitleOf(value)),
                       ),
                   ],
                 ),
@@ -406,6 +413,7 @@ class AppSettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final store = blocklist ?? TagBlocklistScope.of(context);
     final displayPrefs = tagDisplayPreferences ?? TagDisplayScope.of(context);
+    final themePrefs = themePreferences ?? ThemePreferences.instance;
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: SafeArea(
@@ -413,86 +421,179 @@ class AppSettingsPage extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 760),
             child: ListView(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md,
+                AppSpacing.xs,
+                AppSpacing.md,
+                AppSpacing.xl,
+              ),
               children: [
-                ListTile(
-                  leading: const Icon(Icons.wifi),
-                  title: const Text('网络与代理'),
-                  subtitle: const Text('连接方式、强制直连拉图分流与 API / CDN 检查'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.push<void>(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => NetworkSettingsPage(site: site),
-                    ),
-                  ),
-                ),
-                AnimatedBuilder(
-                  animation: displayPrefs,
-                  builder: (context, _) => ListTile(
-                    key: const ValueKey('tag_display_mode_tile'),
-                    leading: const Icon(Icons.translate),
-                    title: const Text('标签显示语言'),
-                    subtitle: Text(displayPrefs.mode.title),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () =>
-                        _showTagDisplayModeSheet(context, displayPrefs),
-                  ),
-                ),
-                AnimatedBuilder(
-                  animation: store,
-                  builder: (context, _) => ListTile(
-                    leading: const Icon(Icons.block),
-                    title: const Text('标签屏蔽'),
-                    subtitle: Text(
-                      store.loadError != null
-                          ? '读取失败，原始数据已保留'
-                          : '${store.tags.length} 个标签 · ${store.enabled ? '已启用' : '已关闭'}',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.push<void>(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => TagBlocklistPage(blocklist: store),
+                _SettingsSection(
+                  title: '外观与标签',
+                  children: [
+                    ListenableBuilder(
+                      listenable: themePrefs,
+                      builder: (context, _) => ListTile(
+                        key: const ValueKey('theme_mode_tile'),
+                        leading: Icon(themePrefs.mode.icon),
+                        title: const Text('外观主题'),
+                        subtitle: Text(themePrefs.mode.title),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _showChoiceSheet<ThemeMode>(
+                          context,
+                          title: '外观主题',
+                          values: ThemeMode.values,
+                          selected: themePrefs.mode,
+                          titleOf: (mode) => mode.title,
+                          subtitleOf: (mode) => mode.subtitle,
+                          onSelected: themePrefs.setMode,
+                        ),
                       ),
                     ),
-                  ),
+                    AnimatedBuilder(
+                      animation: displayPrefs,
+                      builder: (context, _) => ListTile(
+                        key: const ValueKey('tag_display_mode_tile'),
+                        leading: const Icon(Icons.translate),
+                        title: const Text('标签显示语言'),
+                        subtitle: Text(displayPrefs.mode.title),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _showChoiceSheet<TagDisplayMode>(
+                          context,
+                          title: '标签显示语言',
+                          values: TagDisplayMode.values,
+                          selected: displayPrefs.mode,
+                          titleOf: (mode) => mode.title,
+                          subtitleOf: (mode) => mode.subtitle,
+                          onSelected: displayPrefs.setMode,
+                        ),
+                      ),
+                    ),
+                    AnimatedBuilder(
+                      animation: store,
+                      builder: (context, _) => ListTile(
+                        leading: const Icon(Icons.block),
+                        title: const Text('标签屏蔽'),
+                        subtitle: Text(
+                          store.loadError != null
+                              ? '读取失败，原始数据已保留'
+                              : '${store.tags.length} 个标签 · ${store.enabled ? '已启用' : '已关闭'}',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.push<void>(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => TagBlocklistPage(blocklist: store),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const Divider(),
-                ListTile(
-                  key: const ValueKey('export_backup_file_tile'),
-                  leading: const Icon(Icons.file_download_outlined),
-                  title: const Text('导出收藏备份文件 (.json)'),
-                  subtitle: const Text('保存完整双图源收藏、历史与屏蔽设置到 JSON 文件，避免剪贴板截断'),
-                  onTap: () => exportCollectionBackupFile(
-                    context,
-                    manager: FavoritesManager.forSite(site),
-                  ),
+                _SettingsSection(
+                  title: '网络',
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.wifi),
+                      title: const Text('网络与代理'),
+                      subtitle: const Text('连接方式、强制直连拉图分流与 API / CDN 检查'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.push<void>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => NetworkSettingsPage(site: site),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                ListTile(
-                  key: const ValueKey('import_backup_tile'),
-                  leading: const Icon(Icons.file_upload_outlined),
-                  title: const Text('导入 / 恢复收藏备份'),
-                  subtitle: const Text('从备份文件或剪贴板合并导入，或完整覆盖恢复'),
-                  onTap: () => showImportCollectionBackupDialog(
-                    context,
-                    manager: FavoritesManager.forSite(site),
-                    blocklist: store,
-                  ),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.copy_all_outlined),
-                  title: const Text('复制收藏备份到剪贴板'),
-                  subtitle: const Text('包含双图源收藏、历史和屏蔽设置；损坏记录也会保留原文'),
-                  onTap: () => copyCollectionBackup(
-                    context,
-                    manager: FavoritesManager.forSite(site),
-                  ),
+                _SettingsSection(
+                  title: '收藏备份',
+                  children: [
+                    ListTile(
+                      key: const ValueKey('export_backup_file_tile'),
+                      leading: const Icon(Icons.file_download_outlined),
+                      title: const Text('导出收藏备份文件 (.json)'),
+                      subtitle: const Text(
+                        '保存完整双图源收藏、历史与屏蔽设置到 JSON 文件，避免剪贴板截断',
+                      ),
+                      onTap: () => exportCollectionBackupFile(
+                        context,
+                        manager: FavoritesManager.forSite(site),
+                      ),
+                    ),
+                    ListTile(
+                      key: const ValueKey('import_backup_tile'),
+                      leading: const Icon(Icons.file_upload_outlined),
+                      title: const Text('导入 / 恢复收藏备份'),
+                      subtitle: const Text('从备份文件或剪贴板合并导入，或完整覆盖恢复'),
+                      onTap: () => showImportCollectionBackupDialog(
+                        context,
+                        manager: FavoritesManager.forSite(site),
+                        blocklist: store,
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.copy_all_outlined),
+                      title: const Text('复制收藏备份到剪贴板'),
+                      subtitle: const Text('包含双图源收藏、历史和屏蔽设置；损坏记录也会保留原文'),
+                      onTap: () => copyCollectionBackup(
+                        context,
+                        manager: FavoritesManager.forSite(site),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SettingsSection extends StatelessWidget {
+  const _SettingsSection({required this.title, required this.children});
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.sm,
+            AppSpacing.lg,
+            AppSpacing.sm,
+            AppSpacing.sm,
+          ),
+          child: Semantics(
+            header: true,
+            child: Text(
+              title,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.primary,
+              ),
+            ),
+          ),
+        ),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Column(
+            children: [
+              for (var index = 0; index < children.length; index++) ...[
+                if (index > 0) const Divider(indent: 56),
+                children[index],
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

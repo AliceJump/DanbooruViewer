@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import 'DragHelper.dart';
+import 'app_theme.dart';
 import 'media_image_frame.dart';
 import 'media_save_service.dart';
 import 'media_types.dart';
@@ -477,7 +478,18 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
   }
 }
 
-class PostThumbnailTile extends StatelessWidget {
+/// The kind of non-still media a post's original file is, judged by its URL.
+({IconData icon, String label})? postMediaBadge(String? url) {
+  if (url == null) return null;
+  if (isVideoUrl(url)) return (icon: Icons.play_arrow_rounded, label: '视频');
+  if (isUgoiraUrl(url)) return (icon: Icons.animation, label: '动图');
+  final path = Uri.tryParse(url)?.path.toLowerCase() ?? url.toLowerCase();
+  return path.endsWith('.gif')
+      ? (icon: Icons.gif_box_outlined, label: 'GIF')
+      : null;
+}
+
+class PostThumbnailTile extends StatefulWidget {
   final String? previewUrl;
   final String? highResUrl;
   final String heroTag;
@@ -510,59 +522,137 @@ class PostThumbnailTile extends StatelessWidget {
   });
 
   @override
+  State<PostThumbnailTile> createState() => _PostThumbnailTileState();
+}
+
+class _PostThumbnailTileState extends State<PostThumbnailTile> {
+  bool _hovered = false;
+  bool _focused = false;
+  bool _pressed = false;
+
+  @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final previewUrl = widget.previewUrl;
+    final highResUrl = widget.highResUrl;
+    final badge = postMediaBadge(highResUrl);
+    final keyboardFocus =
+        _focused &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    // Ink is painted below the opaque image, so interaction feedback is drawn
+    // as a layer above it instead.
+    final feedbackColor = _pressed
+        ? Colors.black.withValues(alpha: 0.18)
+        : _hovered || keyboardFocus
+        ? Colors.white.withValues(alpha: 0.14)
+        : null;
+    final emphasized = widget.selected == true || keyboardFocus;
     final image = Stack(
       fit: StackFit.expand,
       children: [
         Hero(
-          tag: heroTag,
+          tag: widget.heroTag,
           child:
               previewUrl == null &&
-                  (highResUrl == null || isVideoUrl(highResUrl!))
+                  (highResUrl == null || isVideoUrl(highResUrl))
               ? Center(
                   child: Icon(
                     Icons.image_not_supported_outlined,
-                    size: errorIconSize ?? 32,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    size: widget.errorIconSize ?? 32,
+                    color: scheme.onSurfaceVariant,
                     semanticLabel: '暂无预览',
                   ),
                 )
               : cachedHighResImageOrPreview(
                   highResUrl: highResUrl,
                   previewUrl: previewUrl,
-                  width: width,
-                  height: height,
-                  fit: fit,
+                  width: widget.width,
+                  height: widget.height,
+                  fit: widget.fit,
                   errorBuilder: (context, error, stackTrace) => Icon(
                     Icons.broken_image_outlined,
-                    size: errorIconSize,
+                    size: widget.errorIconSize,
                     semanticLabel: '预览加载失败',
                   ),
                 ),
         ),
-        if (overlay != null) overlay!,
+        if (badge != null)
+          Positioned(
+            left: 6,
+            bottom: 6,
+            child: ExcludeSemantics(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: AppTheme.mediaScrim,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 2, 6, 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(badge.icon, size: 14, color: AppTheme.onMediaScrim),
+                      const SizedBox(width: 2),
+                      Text(
+                        badge.label,
+                        textScaler: MediaQuery.textScalerOf(
+                          context,
+                        ).clamp(maxScaleFactor: 1.3),
+                        style: const TextStyle(
+                          color: AppTheme.onMediaScrim,
+                          fontSize: 11,
+                          height: 1.3,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (feedbackColor != null)
+          IgnorePointer(child: ColoredBox(color: feedbackColor)),
+        if (widget.overlay != null) widget.overlay!,
       ],
     );
 
-    final content = SizedBox(width: width, height: height, child: image);
+    final content = SizedBox(
+      width: widget.width,
+      height: widget.height,
+      child: image,
+    );
 
     return Semantics(
-      label: semanticLabel,
-      selected: selected,
-      button: onTap != null,
+      label: widget.semanticLabel,
+      value: badge?.label,
+      selected: widget.selected,
+      button: widget.onTap != null,
       child: Material(
-        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        color: scheme.surfaceContainerLow,
         shape: RoundedRectangleBorder(
-          borderRadius: borderRadius ?? BorderRadius.circular(10),
+          borderRadius:
+              widget.borderRadius ?? BorderRadius.circular(AppRadius.tile),
           side: BorderSide(
-            color: selected == true
-                ? Theme.of(context).colorScheme.primary
-                : Theme.of(context).colorScheme.outlineVariant,
-            width: selected == true ? 2 : 0.5,
+            color: emphasized ? scheme.primary : scheme.outlineVariant,
+            width: emphasized ? 2 : 0.5,
           ),
         ),
         clipBehavior: Clip.antiAlias,
-        child: InkWell(onTap: onTap, onLongPress: onLongPress, child: content),
+        child: InkWell(
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
+          onHover: (value) {
+            if (mounted) setState(() => _hovered = value);
+          },
+          onFocusChange: (value) {
+            if (mounted) setState(() => _focused = value);
+          },
+          onHighlightChanged: (value) {
+            if (mounted) setState(() => _pressed = value);
+          },
+          child: content,
+        ),
       ),
     );
   }

@@ -94,6 +94,41 @@ well as pointer tooltips. Native controls provide focus and press feedback;
 actions have labels/tooltips and collection removal buttons have 48-pixel hit
 areas. SafeArea protects bottom controls.
 
+## Visual tokens and shared feedback
+
+`AppSpacing` and `AppRadius` in `lib/app_theme.dart` hold the spacing scale and
+corner radii; new layout code uses them instead of literal numbers. Buttons,
+dialogs, bottom sheets, popup menus and snack bars are themed once in
+`AppTheme` so pages do not restyle them locally. Selected filter chips use the
+teal `secondaryContainer`, because the previous near-white selected fill was
+hard to tell from an unselected chip.
+
+Controls drawn on top of artwork (`AppTheme.mediaScrim` / `onMediaScrim`) stay
+dark with light content in both themes: the media behind them can be any color,
+so theme surfaces would not guarantee contrast.
+
+Tag category names and their display order come from
+`AppTheme.categoryDisplayName` and `AppTheme.tagCategoryOrder`. Completion
+groups, favorite tag filters, detail sections and palette badges all read them.
+Copyright is shown as `版权`, since `作品` already means a post across the app.
+
+`PostThumbnailTile` draws hover, keyboard-focus and press feedback as a layer
+above the image; ink painted on the tile's Material is hidden by the opaque
+thumbnail. A keyboard-focused tile also takes the selected border. Video,
+ugoira and GIF originals carry a small corner badge, exposed to assistive
+technology as the tile's semantic value. Detail pages list the size, rating and
+file type the record provides as non-interactive pills above the tag sections.
+
+Settings are grouped into appearance and tags, network, and collection backup.
+The appearance setting (`ThemePreferences`, key `theme_mode_v1`) chooses
+system, light or dark; it is a device preference and is not part of collection
+backups. Reloading the collection page after its first successful read keeps
+the grids mounted under a thin progress bar, so removing a favorite no longer
+resets the scroll position. Hidden full-screen chrome is excluded from pointer,
+focus and accessibility interaction and honors reduced motion, matching
+`GalleryChromeRegion`; the page keeps keyboard focus so Esc and the arrow keys
+still work.
+
 ## Request behavior
 
 - Submitting a query, choosing a tag or changing a rating creates a new request

@@ -23,6 +23,7 @@ import 'network/app_network_service.dart';
 import 'tag_blocklist.dart';
 import 'tag_blocklist_page.dart';
 import 'tag_display_preferences.dart';
+import 'theme_preferences.dart';
 
 export 'booru_site.dart';
 export 'completion_models.dart' show SearchCompletionSuggestion;
@@ -38,22 +39,10 @@ Future<void> main() async {
     AppNetworkService.instance.initialize(),
     TagBlocklist.instance.initialize(),
     TagDisplayPreferences.instance.initialize(),
+    ThemePreferences.instance.initialize(),
   ]);
   runApp(const MyApp());
 }
-
-/// Danbooru tag category display names (0=general, 1=artist, 3=copyright,
-/// 4=character, 5=meta).
-const Map<int, String> _categoryNames = {
-  0: '通用',
-  1: '作者',
-  3: '作品',
-  4: '角色',
-  5: '元数据',
-};
-
-/// Preferred display order for category groups.
-const List<int> _categoryOrder = [4, 1, 3, 0, 5];
 
 class _SearchToken {
   final String value;
@@ -82,26 +71,33 @@ class MyApp extends StatelessWidget {
     this.completionService,
     this.blocklist,
     this.tagDisplayPreferences,
+    this.themePreferences,
   });
 
   final CompletionService? completionService;
   final TagBlocklist? blocklist;
   final TagDisplayPreferences? tagDisplayPreferences;
+  final ThemePreferences? themePreferences;
 
   @override
   Widget build(BuildContext context) {
+    final themePrefs = themePreferences ?? ThemePreferences.instance;
     return TagDisplayScope(
       preferences: tagDisplayPreferences ?? TagDisplayPreferences.instance,
       child: TagBlocklistScope(
         blocklist: blocklist ?? TagBlocklist.instance,
-        child: MaterialApp(
-          title: 'Danbooru Viewer',
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
-          themeMode: ThemeMode.system,
-          home: MyHomePage(
+        child: ListenableBuilder(
+          listenable: themePrefs,
+          builder: (context, _) => MaterialApp(
             title: 'Danbooru Viewer',
-            completionService: completionService,
+            theme: AppTheme.light(),
+            darkTheme: AppTheme.dark(),
+            themeMode: themePrefs.mode,
+            home: MyHomePage(
+              title: 'Danbooru Viewer',
+              completionService: completionService,
+              themePreferences: themePrefs,
+            ),
           ),
         ),
       ),
@@ -117,12 +113,14 @@ class MyHomePage extends StatefulWidget {
     this.completionService,
     this.saveMedia,
     this.initialSite = BooruSite.danbooru,
+    this.themePreferences,
   });
 
   final String title;
   final Future<http.Response> Function(Uri)? fetchPosts;
   final MediaSaver? saveMedia;
   final BooruSite initialSite;
+  final ThemePreferences? themePreferences;
 
   /// This page owns and disposes the supplied service, including test services.
   /// Child routes share it without taking ownership.
@@ -1146,8 +1144,11 @@ class _MyHomePageState extends State<MyHomePage> {
           onPressed: () => Navigator.push<void>(
             context,
             MaterialPageRoute(
-              builder: (_) =>
-                  AppSettingsPage(blocklist: _blocklist, site: _activeSite),
+              builder: (_) => AppSettingsPage(
+                blocklist: _blocklist,
+                site: _activeSite,
+                themePreferences: widget.themePreferences,
+              ),
             ),
           ),
         ),
@@ -1212,8 +1213,10 @@ class _MyHomePageState extends State<MyHomePage> {
     }
 
     final ordered = [
-      ..._categoryOrder.map((c) => c),
-      ...byCategory.keys.where((c) => c != null && !_categoryOrder.contains(c)),
+      ...AppTheme.tagCategoryOrder,
+      ...byCategory.keys.where(
+        (c) => c != null && !AppTheme.tagCategoryOrder.contains(c),
+      ),
       null,
     ];
 
@@ -1222,7 +1225,7 @@ class _MyHomePageState extends State<MyHomePage> {
       if (items == null || items.isEmpty) continue;
       final name = category == null
           ? '未分类'
-          : _categoryNames[category] ?? '分类 $category';
+          : AppTheme.categoryDisplayName(category);
       rows.add((category, name));
       rows.addAll(items);
     }
@@ -1545,11 +1548,17 @@ class _MyHomePageState extends State<MyHomePage> {
               if (!_isMultiSelectMode) _enterMultiSelectMode(post.id);
             },
             overlay: isSelected
-                ? Container(
+                ? ColoredBox(
                     color: Theme.of(
                       context,
                     ).colorScheme.scrim.withValues(alpha: 0.5),
-                    child: const Icon(Icons.check_circle, color: Colors.white),
+                    child: const Center(
+                      child: Icon(
+                        Icons.check_circle,
+                        size: 32,
+                        color: AppTheme.onMediaScrim,
+                      ),
+                    ),
                   )
                 : null,
           );

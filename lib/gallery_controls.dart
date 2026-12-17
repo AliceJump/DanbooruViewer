@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'app_theme.dart';
+
 /// Anchors a floating suggestion panel in the nearest [Overlay] right below
 /// [field], sharing [tapRegionGroupId] so pointer interaction with suggestions
 /// never unfocuses the text editor or nests inside header scrollables.
@@ -207,19 +209,19 @@ class _GallerySearchPanelState extends State<GallerySearchPanel> {
           children: [
             if (widget.expanded) ...[
               Text('探索作品', style: theme.textTheme.headlineSmall),
-              const SizedBox(height: 8),
+              const SizedBox(height: AppSpacing.xs),
               Text(
                 '切换图源或从一个标签开始，找到喜欢的作品。',
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: AppSpacing.xl),
               if (widget.siteSelector != null) ...[
-                Text('图源站点', style: theme.textTheme.labelLarge),
-                const SizedBox(height: 4),
+                Text('图源站点', style: theme.textTheme.labelMedium),
+                const SizedBox(height: AppSpacing.sm),
                 widget.siteSelector!,
-                const SizedBox(height: 12),
+                const SizedBox(height: AppSpacing.lg),
               ],
             ],
             FloatingSuggestionsField(
@@ -233,10 +235,24 @@ class _GallerySearchPanelState extends State<GallerySearchPanel> {
                 decoration: InputDecoration(
                   labelText: '搜索...',
                   hintText: '标签、角色或作品名',
-                  suffixIcon: IconButton(
-                    tooltip: '搜索作品',
-                    icon: const Icon(Icons.search),
-                    onPressed: widget.onSearch,
+                  suffixIcon: ListenableBuilder(
+                    listenable: widget.controller,
+                    builder: (context, _) => Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (widget.controller.text.isNotEmpty)
+                          IconButton(
+                            tooltip: '清除输入',
+                            icon: const Icon(Icons.close),
+                            onPressed: widget.controller.clear,
+                          ),
+                        IconButton(
+                          tooltip: '搜索作品',
+                          icon: const Icon(Icons.search),
+                          onPressed: widget.onSearch,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 onTapOutside: (_) => widget.focusNode.unfocus(),
@@ -244,40 +260,49 @@ class _GallerySearchPanelState extends State<GallerySearchPanel> {
               ),
             ),
             if (widget.selectedTags.isNotEmpty) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: AppSpacing.sm),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 96),
                 child: SingleChildScrollView(
                   child: Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
                     children: widget.selectedTags,
                   ),
                 ),
               ),
             ],
-            const SizedBox(height: 8),
             if (widget.expanded) ...[
-              Text('内容分级', style: theme.textTheme.labelLarge),
-              const SizedBox(height: 4),
-              Wrap(spacing: 8, runSpacing: 4, children: widget.filters),
-            ] else
+              const SizedBox(height: AppSpacing.lg),
+              Text('内容分级', style: theme.textTheme.labelMedium),
+              const SizedBox(height: AppSpacing.sm),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                children: widget.filters,
+              ),
+            ] else ...[
+              const SizedBox(height: AppSpacing.sm),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
                     if (widget.siteSelector != null) ...[
                       widget.siteSelector!,
-                      const SizedBox(width: 8),
+                      const SizedBox(
+                        height: 24,
+                        child: VerticalDivider(width: AppSpacing.lg + 1),
+                      ),
                     ],
                     for (final filter in widget.filters)
                       Padding(
-                        padding: const EdgeInsets.only(right: 8),
+                        padding: const EdgeInsets.only(right: AppSpacing.sm),
                         child: filter,
                       ),
                   ],
                 ),
               ),
+            ],
             if (widget.hasQuery)
               Align(
                 alignment: Alignment.centerLeft,
@@ -288,17 +313,47 @@ class _GallerySearchPanelState extends State<GallerySearchPanel> {
                 ),
               ),
             if (widget.expanded) ...[
-              const SizedBox(height: 24),
+              const SizedBox(height: AppSpacing.xl),
               const Divider(),
-              const SizedBox(height: 16),
-              Text(
-                'Ctrl / ⌘ + F 聚焦搜索\nEsc 关闭建议或退出多选',
-                style: theme.textTheme.bodySmall,
-              ),
+              const SizedBox(height: AppSpacing.lg),
+              const _ShortcutHint(keys: 'Ctrl / ⌘ + F', action: '聚焦搜索'),
+              const SizedBox(height: AppSpacing.sm),
+              const _ShortcutHint(keys: 'Esc', action: '关闭建议或退出多选'),
             ],
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ShortcutHint extends StatelessWidget {
+  const _ShortcutHint({required this.keys, required this.action});
+
+  final String keys;
+  final String action;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Wrap(
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.xs,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            child: Text(keys, style: theme.textTheme.labelSmall),
+          ),
+        ),
+        Text(action, style: theme.textTheme.bodySmall),
+      ],
     );
   }
 }
@@ -386,10 +441,17 @@ class GalleryRequestFeedback extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: Wrap(
-          spacing: 16,
-          runSpacing: 4,
+          spacing: AppSpacing.md,
+          runSpacing: AppSpacing.xs,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            ExcludeSemantics(
+              child: Icon(
+                Icons.error_outline,
+                size: 18,
+                color: scheme.onErrorContainer,
+              ),
+            ),
             Tooltip(
               message: message,
               child: Text(

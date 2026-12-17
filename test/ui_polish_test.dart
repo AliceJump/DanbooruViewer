@@ -1,0 +1,373 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ui' as ui;
+
+import 'package:danbooru_viewer/app_settings_page.dart';
+import 'package:danbooru_viewer/app_theme.dart';
+import 'package:danbooru_viewer/favorites_manager.dart';
+import 'package:danbooru_viewer/favorites_page.dart';
+import 'package:danbooru_viewer/full_screen_image_page.dart';
+import 'package:danbooru_viewer/main.dart';
+import 'package:danbooru_viewer/media_utils.dart';
+import 'package:danbooru_viewer/network/app_network_service.dart';
+import 'package:danbooru_viewer/tag_blocklist.dart';
+import 'package:danbooru_viewer/theme_preferences.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/fake_completion_service.dart';
+
+class _GatedManager extends FavoritesManager {
+  _GatedManager(super.preferences) : super.forTesting();
+
+  Completer<void>? gate;
+
+  @override
+  Future<void> reload() async {
+    await gate?.future;
+    return super.reload();
+  }
+}
+
+class _ReadyImageProvider extends ImageProvider<_ReadyImageProvider> {
+  _ReadyImageProvider(this.image);
+
+  final ui.Image image;
+
+  @override
+  Future<_ReadyImageProvider> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _ReadyImageProvider key,
+    ImageDecoderCallback decode,
+  ) => OneFrameImageStreamCompleter(
+    SynchronousFuture(ImageInfo(image: image.clone())),
+  );
+}
+
+void main() {
+  test('tag categories share one name for every surface', () {
+    expect(AppTheme.categoryDisplayName(1), '作者');
+    expect(AppTheme.categoryDisplayName(3), '版权');
+    expect(AppTheme.categoryDisplayName(4), '角色');
+    expect(AppTheme.categoryDisplayName(5), '元数据');
+    expect(AppTheme.categoryDisplayName(0), '通用');
+    expect(AppTheme.categoryDisplayName(null), '通用');
+    expect(AppTheme.categoryDisplayName(2), '分类 2');
+    expect(AppTheme.tagCategoryOrder, [4, 1, 3, 0, 5]);
+  });
+
+  testWidgets('category palette names come from the shared source', (
+    tester,
+  ) async {
+    late BuildContext captured;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Builder(
+          builder: (context) {
+            captured = context;
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    for (final category in [0, 1, 3, 4, 5, 6]) {
+      expect(
+        AppTheme.categoryPalette(captured, category).displayName,
+        AppTheme.categoryDisplayName(category),
+      );
+    }
+  });
+
+  test('media badge recognises video, ugoira and gif originals', () {
+    expect(postMediaBadge('https://cdn.test/a.mp4?token=1')?.label, '视频');
+    expect(postMediaBadge('https://cdn.test/a.webm')?.label, '视频');
+    expect(postMediaBadge('https://cdn.test/ugoira.zip')?.label, '动图');
+    expect(postMediaBadge('https://cdn.test/a.GIF')?.label, 'GIF');
+    expect(postMediaBadge('https://cdn.test/a.png'), isNull);
+    expect(postMediaBadge(null), isNull);
+  });
+
+  testWidgets('thumbnail labels non-still media visually and semantically', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Row(
+              children: [
+                SizedBox.square(
+                  dimension: 160,
+                  child: PostThumbnailTile(
+                    key: const ValueKey('video'),
+                    previewUrl: null,
+                    highResUrl: 'https://cdn.test/clip.mp4',
+                    heroTag: 'video',
+                    semanticLabel: '作品 1',
+                    onTap: () {},
+                  ),
+                ),
+                SizedBox.square(
+                  dimension: 160,
+                  child: PostThumbnailTile(
+                    key: const ValueKey('still'),
+                    previewUrl: null,
+                    highResUrl: null,
+                    heroTag: 'still',
+                    semanticLabel: '作品 2',
+                    onTap: () {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final video = find.byKey(const ValueKey('video'));
+      final still = find.byKey(const ValueKey('still'));
+      expect(
+        find.descendant(of: video, matching: find.text('视频')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: still, matching: find.text('视频')),
+        findsNothing,
+      );
+      expect(tester.getSemantics(video).value, '视频');
+      expect(tester.getSemantics(still).value, isEmpty);
+      expect(tester.takeException(), isNull);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('theme preference is chosen in settings and persisted', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final themePrefs = ThemePreferences();
+    await themePrefs.initialize();
+    final rules = TagBlocklist();
+    await rules.initialize();
+    addTearDown(themePrefs.dispose);
+    addTearDown(rules.dispose);
+
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: themePrefs,
+        builder: (context, _) => MaterialApp(
+          theme: AppTheme.light(),
+          darkTheme: AppTheme.dark(),
+          themeMode: themePrefs.mode,
+          home: AppSettingsPage(blocklist: rules, themePreferences: themePrefs),
+        ),
+      ),
+    );
+    expect(find.text('外观与标签'), findsOneWidget);
+    expect(find.text('网络'), findsOneWidget);
+    expect(find.text('收藏备份'), findsOneWidget);
+    expect(find.text('跟随系统'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('theme_mode_tile')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('深色'));
+    await tester.pumpAndSettle();
+
+    expect(themePrefs.mode, ThemeMode.dark);
+    expect(
+      Theme.of(tester.element(find.byType(AppSettingsPage))).brightness,
+      Brightness.dark,
+    );
+    final stored = await SharedPreferences.getInstance();
+    expect(stored.getString(ThemePreferences.storageKey), 'dark');
+
+    final restored = ThemePreferences();
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    expect(restored.mode, ThemeMode.dark);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('settings fit a short viewport at 200% text', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final rules = TagBlocklist();
+    await rules.initialize();
+    addTearDown(rules.dispose);
+    tester.view.physicalSize = const Size(320, 300);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: AppSettingsPage(
+            blocklist: rules,
+            themePreferences: ThemePreferences(),
+          ),
+        ),
+      );
+      await tester.scrollUntilVisible(
+        find.text('复制收藏备份到剪贴板'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('app follows the stored theme preference', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final themePrefs = ThemePreferences(initialMode: ThemeMode.dark);
+    addTearDown(themePrefs.dispose);
+    await tester.pumpWidget(
+      MyApp(
+        completionService: FakeCompletionService(),
+        themePreferences: themePrefs,
+      ),
+    );
+    expect(
+      Theme.of(tester.element(find.byType(MyHomePage))).brightness,
+      Brightness.dark,
+    );
+  });
+
+  testWidgets('reloading favorites keeps the gallery mounted', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'favorite_posts_full': jsonEncode([
+        {'id': 42, 'rating': 'g', 'tag_string': 'blue_hair'},
+      ]),
+    });
+    final preferences = await SharedPreferences.getInstance();
+    final manager = _GatedManager(preferences);
+    final rules = TagBlocklist(loadPreferences: () async => preferences);
+    await rules.initialize();
+    final network = AppNetworkService.forTesting(
+      clientFactory: (_) => MockClient((_) async => http.Response('[]', 200)),
+    );
+    addTearDown(rules.dispose);
+    addTearDown(network.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: FavoritesPage(
+          manager: manager,
+          blocklist: rules,
+          networkService: network,
+          completionService: FakeCompletionService(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PostThumbnailTile), findsOneWidget);
+    final grid = tester.element(find.byType(GridView));
+
+    manager.gate = Completer<void>();
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(tester.element(find.byType(GridView)), same(grid));
+
+    manager.gate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.byType(PostThumbnailTile), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 350));
+  });
+
+  testWidgets('hidden full-screen chrome leaves focus and semantics', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = TagBlocklist();
+    await store.initialize();
+    addTearDown(store.dispose);
+    final image = (await tester.runAsync(
+      () => createTestImage(width: 8, height: 8),
+    ))!;
+    addTearDown(image.dispose);
+    const url = 'https://example.test/full.png';
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => Navigator.push<int>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => FullScreenImagePage(
+                      previewUrl: '',
+                      heroTag: 'chrome',
+                      blocklist: store,
+                      posts: [
+                        Post(id: 1, rating: 'g', tagString: '', fileUrl: url),
+                        Post(id: 2, rating: 'g', tagString: '', fileUrl: url),
+                      ],
+                      imageProviderLoader: (_) async =>
+                          _ReadyImageProvider(image),
+                    ),
+                  ),
+                ),
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+
+    final close = find.byTooltip('关闭全屏 (Esc)');
+    bool chromeExcluded() => tester
+        .widget<ExcludeSemantics>(
+          find.ancestor(of: close, matching: find.byType(ExcludeSemantics)),
+        )
+        .excluding;
+    bool chromeUnfocusable() => tester
+        .widget<ExcludeFocus>(
+          find.ancestor(of: close, matching: find.byType(ExcludeFocus)),
+        )
+        .excluding;
+    expect(chromeExcluded(), isFalse);
+    expect(chromeUnfocusable(), isFalse);
+
+    await tester.tapAt(tester.getCenter(find.byType(FullScreenImagePage)));
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
+    expect(chromeExcluded(), isTrue);
+    expect(chromeUnfocusable(), isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('打开'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}
