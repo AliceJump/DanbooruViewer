@@ -843,7 +843,8 @@ class _FavoritesPageState extends State<FavoritesPage>
     return AnimatedBuilder(
       animation: displayPrefs,
       builder: (context, _) {
-        final tabHeight = 56 + MediaQuery.textScalerOf(context).scale(14);
+        final tabHeight = 28 + MediaQuery.textScalerOf(context).scale(20);
+        final scheme = Theme.of(context).colorScheme;
         return Scaffold(
           appBar: AppBar(
             title: const Text('我的收藏'),
@@ -851,21 +852,32 @@ class _FavoritesPageState extends State<FavoritesPage>
               controller: _tabController,
               isScrollable: true,
               tabAlignment: TabAlignment.start,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              labelPadding: const EdgeInsets.symmetric(horizontal: 16),
+              indicatorSize: TabBarIndicatorSize.tab,
+              indicatorPadding: const EdgeInsets.symmetric(vertical: 6),
+              indicator: BoxDecoration(
+                color: scheme.primaryContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              dividerColor: Colors.transparent,
+              labelColor: scheme.onPrimaryContainer,
+              splashBorderRadius: BorderRadius.circular(999),
               tabs: [
-                Tab(
-                  height: tabHeight,
-                  icon: const Icon(Icons.image),
-                  text: '图片 (${_favoritePosts.length})',
+                _collectionTab(
+                  tabHeight,
+                  Icons.image_outlined,
+                  '图片 (${_favoritePosts.length})',
                 ),
-                Tab(
-                  height: tabHeight,
-                  icon: const Icon(Icons.label),
-                  text: '标签 (${_favoriteTags.length})',
+                _collectionTab(
+                  tabHeight,
+                  Icons.label_outline,
+                  '标签 (${_favoriteTags.length})',
                 ),
-                Tab(
-                  height: tabHeight,
-                  icon: const Icon(Icons.history),
-                  text: '历史 (${_browsingHistory.length})',
+                _collectionTab(
+                  tabHeight,
+                  Icons.history,
+                  '历史 (${_browsingHistory.length})',
                 ),
               ],
             ),
@@ -1009,6 +1021,14 @@ class _FavoritesPageState extends State<FavoritesPage>
       },
     );
   }
+
+  static Tab _collectionTab(double height, IconData icon, String label) => Tab(
+    height: height,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [Icon(icon, size: 18), const SizedBox(width: 6), Text(label)],
+    ),
+  );
 
   static double _tileAspectRatio(Map<String, dynamic> post) {
     final width = post['image_width'];

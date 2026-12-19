@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -146,6 +147,23 @@ class _PostDetailPageState extends State<PostDetailPage>
   Post? get _currentPost => _posts.elementAtOrNull(_currentIndex);
   bool _isFavorite = false;
   bool _favoriteWritePending = false;
+
+  /// Counts favorites the user just added, so only those celebrate; a saved
+  /// state that merely finished loading does not.
+  int _favoriteBursts = 0;
+
+  /// How far the info sheet has scrolled under the floating top bar (0–1).
+  final ValueNotifier<double> _barReveal = ValueNotifier(0);
+
+  static const double _sheetOverlap = 28;
+
+  // Top-bar buttons float over artwork of any color.
+  static final ButtonStyle _glassButton = IconButton.styleFrom(
+    backgroundColor: const Color(0x66000000),
+    foregroundColor: Colors.white,
+    disabledBackgroundColor: const Color(0x33000000),
+    disabledForegroundColor: Colors.white54,
+  );
   int _favoriteRequestGeneration = 0;
 
   @override
@@ -395,6 +413,7 @@ class _PostDetailPageState extends State<PostDetailPage>
     _commentaryCancel.cancel();
     _blocklist?.removeListener(_applyBlocklist);
     _pageController.dispose();
+    _barReveal.dispose();
     super.dispose();
   }
 
@@ -522,7 +541,10 @@ class _PostDetailPageState extends State<PostDetailPage>
         currentPost.toJson(),
       );
       if (mounted && requestGeneration == _favoriteRequestGeneration) {
-        setState(() => _isFavorite = newState);
+        setState(() {
+          _isFavorite = newState;
+          if (newState) _favoriteBursts++;
+        });
         _showMessage(newState ? '已添加到收藏' : '已取消收藏');
       }
     } catch (error) {
@@ -1234,6 +1256,44 @@ class _PostDetailPageState extends State<PostDetailPage>
     );
   }
 
+  /// The media over its ambient backdrop. [topInset] keeps artwork clear of
+  /// the status bar; [sheetOverlap] reserves the band the info sheet's
+  /// rounded edge is drawn over.
+  Widget _buildMediaStage(
+    double height, {
+    required double topInset,
+    double sheetOverlap = 0,
+  }) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: _AmbientBackdrop(previewUrl: _currentPost?.previewFileUrl),
+        ),
+        Padding(
+          padding: EdgeInsets.only(top: topInset, bottom: sheetOverlap),
+          child: _buildMediaPager(height),
+        ),
+        if (sheetOverlap > 0)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: sheetOverlap,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surface,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(AppRadius.sheet),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildMediaPager(double height) {
     final generation = _pagerGeneration;
     final showArrows = _hoveringMedia || _pagerArrowsFocused;
@@ -1244,9 +1304,6 @@ class _PostDetailPageState extends State<PostDetailPage>
         height: height,
         child: Stack(
           children: [
-            Positioned.fill(
-              child: _AmbientBackdrop(previewUrl: _currentPost?.previewFileUrl),
-            ),
             PageView.builder(
               key: _pagerKey,
               controller: _pageController,
@@ -1474,15 +1531,21 @@ class _PostDetailPageState extends State<PostDetailPage>
         blocklist: _blocklist,
       ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-        child: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 4,
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('作品信息', style: Theme.of(context).textTheme.titleMedium),
-            Text('单击标签搜索 · 长按更多', style: Theme.of(context).textTheme.bodySmall),
+            Text(
+              widget.site.displayName.toUpperCase(),
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              'Post #${post.id}',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
           ],
         ),
       ),
@@ -1499,6 +1562,13 @@ class _PostDetailPageState extends State<PostDetailPage>
           ),
         ),
       _buildLinkButtons(post),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        child: Text(
+          '单击标签搜索 · 长按更多',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ),
       _buildTagSection(1, sections.artist, context, displayMode),
       _buildTagSection(3, sections.copyright, context, displayMode),
       _buildTagSection(4, sections.character, context, displayMode),
@@ -1548,6 +1618,12 @@ class _PostDetailPageState extends State<PostDetailPage>
       builder: (context, _) {
         final displayMode = displayPrefs.mode;
         final infoItems = _buildInfoItems(currentPostForTags, displayMode);
+        final scheme = Theme.of(context).colorScheme;
+        final topInset = MediaQuery.viewPaddingOf(context).top;
+        final canPop = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+        final canSave =
+            currentPostForTags.fileUrl != null ||
+            currentPostForTags.largeFileUrl != null;
         return CallbackShortcuts(
           bindings: {
             const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
@@ -1560,93 +1636,202 @@ class _PostDetailPageState extends State<PostDetailPage>
           child: Focus(
             autofocus: true,
             child: Scaffold(
-              appBar: AppBar(
-                title: Text(
-                  'Post #${currentPostForTags.id}',
-                  overflow: TextOverflow.ellipsis,
-                ),
-                actions: [
-                  if (screenSize.width >= 360)
-                    IconButton(
-                      icon: const Icon(Icons.download_outlined),
-                      tooltip: '保存原图或视频',
-                      onPressed:
-                          currentPostForTags.fileUrl == null &&
-                              currentPostForTags.largeFileUrl == null
-                          ? null
-                          : () => _savePost(currentPostForTags.id),
-                    ),
-                  IconButton(
-                    icon: _FavoriteHeart(active: _isFavorite),
-                    onPressed: _favoriteWritePending
-                        ? null
-                        : () => _toggleFavorite(currentPostForTags.id),
-                    tooltip: _isFavorite ? '取消收藏' : '收藏',
+              body: Stack(
+                children: [
+                  SafeArea(
+                    top: false,
+                    child: isLandscape
+                        ? Row(
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: _buildMediaStage(
+                                  screenSize.height,
+                                  topInset: topInset,
+                                ),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: ListView(
+                                  padding: EdgeInsets.only(
+                                    top: topInset + kToolbarHeight,
+                                    bottom: 24,
+                                  ),
+                                  children: infoItems,
+                                ),
+                              ),
+                            ],
+                          )
+                        : NotificationListener<ScrollUpdateNotification>(
+                            onNotification: (notification) {
+                              if (notification.depth == 0 &&
+                                  notification.metrics.axis == Axis.vertical) {
+                                _barReveal.value =
+                                    (notification.metrics.pixels / 96).clamp(
+                                      0.0,
+                                      1.0,
+                                    );
+                              }
+                              return false;
+                            },
+                            child: CustomScrollView(
+                              slivers: [
+                                _SliverRevealInset(
+                                  extent: topInset + kToolbarHeight,
+                                ),
+                                SliverToBoxAdapter(
+                                  child: _buildMediaStage(
+                                    _portraitMediaHeight(
+                                      currentPostForTags,
+                                      screenSize,
+                                    ),
+                                    topInset: topInset,
+                                    sheetOverlap: _sheetOverlap,
+                                  ),
+                                ),
+                                SliverPadding(
+                                  padding: const EdgeInsets.only(bottom: 28),
+                                  sliver: SliverList.list(children: infoItems),
+                                ),
+                              ],
+                            ),
+                          ),
                   ),
-                  if (screenSize.width >= 360)
-                    IconButton(
-                      icon: const Icon(Icons.share),
-                      onPressed: () => _sharePost(currentPostForTags),
-                      tooltip: '分享',
-                    ),
-                  if (screenSize.width < 360)
-                    PopupMenuButton<String>(
-                      tooltip: '更多操作',
-                      onSelected: (action) {
-                        if (action == 'save') _savePost(currentPostForTags.id);
-                        if (action == 'share') _sharePost(currentPostForTags);
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _barReveal,
+                      builder: (context, value, _) {
+                        final reveal = isLandscape ? 0.0 : value;
+                        final lightIcons =
+                            (!isLandscape && reveal < 0.5) ||
+                            Theme.of(context).brightness == Brightness.dark;
+                        return AnnotatedRegion<SystemUiOverlayStyle>(
+                          value: lightIcons
+                              ? SystemUiOverlayStyle.light
+                              : SystemUiOverlayStyle.dark,
+                          child: Stack(
+                            children: [
+                              // Keeps the status bar legible over any artwork.
+                              if (!isLandscape)
+                                Positioned.fill(
+                                  child: IgnorePointer(
+                                    child: Opacity(
+                                      opacity: 1 - reveal,
+                                      child: const DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          gradient: LinearGradient(
+                                            begin: Alignment.topCenter,
+                                            end: Alignment.bottomCenter,
+                                            colors: [
+                                              Color(0x59000000),
+                                              Color(0x00000000),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              // Taps fall through to the media until the bar
+                              // is solid and hides what is beneath it.
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  ignoring: reveal < 1,
+                                  child: ColoredBox(
+                                    color: scheme.surface.withValues(
+                                      alpha: reveal,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              SafeArea(
+                                bottom: false,
+                                child: SizedBox(
+                                  height: kToolbarHeight,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        if (canPop)
+                                          BackButton(style: _glassButton),
+                                        const Spacer(),
+                                        if (screenSize.width >= 360)
+                                          IconButton(
+                                            style: _glassButton,
+                                            icon: const Icon(
+                                              Icons.download_outlined,
+                                            ),
+                                            tooltip: '保存原图或视频',
+                                            onPressed: canSave
+                                                ? () => _savePost(
+                                                    currentPostForTags.id,
+                                                  )
+                                                : null,
+                                          ),
+                                        IconButton(
+                                          style: _glassButton,
+                                          icon: _FavoriteHeart(
+                                            active: _isFavorite,
+                                            burst: _favoriteBursts,
+                                          ),
+                                          onPressed: _favoriteWritePending
+                                              ? null
+                                              : () => _toggleFavorite(
+                                                  currentPostForTags.id,
+                                                ),
+                                          tooltip: _isFavorite ? '取消收藏' : '收藏',
+                                        ),
+                                        if (screenSize.width >= 360)
+                                          IconButton(
+                                            style: _glassButton,
+                                            icon: const Icon(Icons.share),
+                                            onPressed: () =>
+                                                _sharePost(currentPostForTags),
+                                            tooltip: '分享',
+                                          ),
+                                        if (screenSize.width < 360)
+                                          PopupMenuButton<String>(
+                                            style: _glassButton,
+                                            tooltip: '更多操作',
+                                            onSelected: (action) {
+                                              if (action == 'save') {
+                                                _savePost(
+                                                  currentPostForTags.id,
+                                                );
+                                              }
+                                              if (action == 'share') {
+                                                _sharePost(currentPostForTags);
+                                              }
+                                            },
+                                            itemBuilder: (context) => [
+                                              PopupMenuItem(
+                                                value: 'save',
+                                                enabled: canSave,
+                                                child: const Text('保存原图或视频'),
+                                              ),
+                                              const PopupMenuItem(
+                                                value: 'share',
+                                                child: Text('分享'),
+                                              ),
+                                            ],
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
                       },
-                      itemBuilder: (context) => [
-                        PopupMenuItem(
-                          value: 'save',
-                          enabled:
-                              currentPostForTags.fileUrl != null ||
-                              currentPostForTags.largeFileUrl != null,
-                          child: const Text('保存原图或视频'),
-                        ),
-                        const PopupMenuItem(value: 'share', child: Text('分享')),
-                      ],
                     ),
+                  ),
                 ],
-              ),
-              body: SafeArea(
-                child: isLandscape
-                    ? Row(
-                        children: [
-                          Expanded(
-                            flex: 3,
-                            child: _buildMediaPager(screenSize.height),
-                          ),
-                          const VerticalDivider(width: 1),
-                          Expanded(
-                            flex: 2,
-                            child: ListView(
-                              padding: const EdgeInsets.only(
-                                top: 12,
-                                bottom: 24,
-                              ),
-                              children: infoItems,
-                            ),
-                          ),
-                        ],
-                      )
-                    : CustomScrollView(
-                        slivers: [
-                          SliverToBoxAdapter(
-                            child: _buildMediaPager(
-                              _portraitMediaHeight(
-                                currentPostForTags,
-                                screenSize,
-                              ),
-                            ),
-                          ),
-                          const SliverToBoxAdapter(child: Divider(height: 1)),
-                          SliverPadding(
-                            padding: const EdgeInsets.only(top: 12, bottom: 28),
-                            sliver: SliverList.list(children: infoItems),
-                          ),
-                        ],
-                      ),
               ),
             ),
           ),
@@ -1762,9 +1947,10 @@ class _AmbientBackdrop extends StatelessWidget {
 /// The favorite icon; becoming a favorite bounces it and throws a ring of
 /// brand-colored sparks.
 class _FavoriteHeart extends StatefulWidget {
-  const _FavoriteHeart({required this.active});
+  const _FavoriteHeart({required this.active, required this.burst});
 
   final bool active;
+  final int burst;
 
   @override
   State<_FavoriteHeart> createState() => _FavoriteHeartState();
@@ -1796,8 +1982,7 @@ class _FavoriteHeartState extends State<_FavoriteHeart>
   @override
   void didUpdateWidget(_FavoriteHeart oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active &&
-        !oldWidget.active &&
+    if (widget.burst != oldWidget.burst &&
         !MediaQuery.disableAnimationsOf(context)) {
       _controller.forward(from: 0);
     }
@@ -1853,4 +2038,42 @@ class _SparkPainter extends CustomPainter {
   @override
   bool shouldRepaint(_SparkPainter oldDelegate) =>
       oldDelegate.progress != progress;
+}
+
+/// Occupies no space, but tells the viewport that [extent] at its leading
+/// edge is covered by the floating top bar. Revealing a focused or requested
+/// widget then stops below the bar instead of underneath it.
+class _SliverRevealInset extends LeafRenderObjectWidget {
+  const _SliverRevealInset({required this.extent});
+
+  final double extent;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderSliverRevealInset(extent);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSliverRevealInset renderObject,
+  ) {
+    renderObject.extent = extent;
+  }
+}
+
+class _RenderSliverRevealInset extends RenderSliver {
+  _RenderSliverRevealInset(this._extent);
+
+  double _extent;
+
+  set extent(double value) {
+    if (value == _extent) return;
+    _extent = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    geometry = SliverGeometry(maxScrollObstructionExtent: _extent);
+  }
 }

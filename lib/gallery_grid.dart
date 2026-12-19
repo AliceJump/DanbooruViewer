@@ -291,3 +291,107 @@ class GalleryEmptyState extends StatelessWidget {
     );
   }
 }
+
+/// The loading state, shaped like the gallery it is about to become.
+class GallerySkeleton extends StatefulWidget {
+  const GallerySkeleton({super.key});
+
+  @override
+  State<GallerySkeleton> createState() => _GallerySkeletonState();
+}
+
+class _GallerySkeletonState extends State<GallerySkeleton>
+    with SingleTickerProviderStateMixin {
+  static const _ratios = [0.7, 1.0, 1.4, 0.62, 0.9, 0.75, 1.2];
+
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  );
+  late final Animation<double> _opacity = Tween<double>(
+    begin: 0.45,
+    end: 1,
+  ).animate(CurvedAnimation(parent: _pulse, curve: Curves.easeInOut));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pulse
+        ..stop()
+        ..value = 1;
+    } else if (!_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: '正在加载作品',
+      child: ExcludeSemantics(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = galleryColumnCount(constraints.maxWidth);
+            final tileWidth =
+                math.max(
+                  0.0,
+                  constraints.maxWidth -
+                      _galleryPadding * 2 -
+                      _gallerySpacing * (columns - 1),
+                ) /
+                columns;
+            return FadeTransition(
+              opacity: _opacity,
+              child: SingleChildScrollView(
+                physics: const NeverScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(_galleryPadding),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var column = 0; column < columns; column++)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          left: column == 0 ? 0 : _gallerySpacing,
+                        ),
+                        child: Column(
+                          children: [
+                            for (var row = 0; row < 6; row++)
+                              Container(
+                                width: tileWidth,
+                                height:
+                                    tileWidth /
+                                    _ratios[(column * 3 + row) %
+                                        _ratios.length],
+                                margin: const EdgeInsets.only(
+                                  bottom: _gallerySpacing,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.placeholderTint(
+                                    context,
+                                    column * 7 + row,
+                                  ),
+                                  borderRadius: BorderRadius.circular(
+                                    AppRadius.tile,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}

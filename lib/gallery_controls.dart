@@ -203,195 +203,179 @@ class _GallerySearchPanelState extends State<GallerySearchPanel> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final field = FloatingSuggestionsField(
+      tapRegionGroupId: _tapRegionGroup,
+      suggestions: widget.suggestions,
+      field: TextField(
+        controller: widget.controller,
+        focusNode: widget.focusNode,
+        groupId: _tapRegionGroup,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          labelText: '搜索...',
+          hintText: '标签、角色或作品名',
+          contentPadding: const EdgeInsets.fromLTRB(20, 14, 8, 14),
+          border: _searchBorder(theme.colorScheme.outlineVariant, 1),
+          enabledBorder: _searchBorder(theme.colorScheme.outlineVariant, 1),
+          focusedBorder: _searchBorder(theme.colorScheme.primary, 2),
+          suffixIcon: ListenableBuilder(
+            listenable: widget.controller,
+            builder: (context, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.controller.text.isNotEmpty)
+                  IconButton(
+                    tooltip: '清除输入',
+                    icon: const Icon(Icons.close),
+                    onPressed: widget.controller.clear,
+                  )
+                else if (widget.expanded)
+                  _KeyCap(
+                    theme.platform == TargetPlatform.macOS ? '⌘ F' : 'Ctrl F',
+                  ),
+                IconButton(
+                  tooltip: '搜索作品',
+                  onPressed: widget.onSearch,
+                  icon: const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: AppTheme.brandGradient,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.all(7),
+                      child: Icon(Icons.search, size: 20, color: Colors.white),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        onTapOutside: (_) => widget.focusNode.unfocus(),
+        onSubmitted: widget.onSubmitted,
+      ),
+    );
+    final chips = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          if (widget.siteSelector != null) ...[
+            widget.siteSelector!,
+            const SizedBox(
+              height: 24,
+              child: VerticalDivider(width: AppSpacing.lg + 1),
+            ),
+          ],
+          for (final filter in widget.filters)
+            Padding(
+              padding: const EdgeInsets.only(right: AppSpacing.sm),
+              child: filter,
+            ),
+        ],
+      ),
+    );
+    final clear = widget.hasQuery
+        ? TextButton.icon(
+            onPressed: widget.onClear,
+            icon: const Icon(Icons.clear_all),
+            label: const Text('清空搜索'),
+          )
+        : null;
+    final tags = widget.selectedTags.isEmpty
+        ? null
+        : ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 96),
+            child: SingleChildScrollView(
+              child: Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                children: widget.selectedTags,
+              ),
+            ),
+          );
     return TextFieldTapRegion(
       groupId: _tapRegionGroup,
       child: Padding(
         padding: widget.expanded
-            ? const EdgeInsets.all(16)
+            ? const EdgeInsets.fromLTRB(20, 4, 20, 12)
             : const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (widget.expanded) ...[
-              Align(
-                alignment: Alignment.centerLeft,
-                child: BrandGradientMask(
-                  child: Text(
-                    galleryGreeting(DateTime.now()),
-                    style: theme.textTheme.headlineSmall,
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                '切换图源或从一个标签开始，找到喜欢的作品。',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.xl),
-              if (widget.siteSelector != null) ...[
-                Text('图源站点', style: theme.textTheme.labelMedium),
-                const SizedBox(height: AppSpacing.sm),
-                widget.siteSelector!,
-                const SizedBox(height: AppSpacing.lg),
-              ],
-            ],
-            FloatingSuggestionsField(
-              tapRegionGroupId: _tapRegionGroup,
-              suggestions: widget.suggestions,
-              field: TextField(
-                controller: widget.controller,
-                focusNode: widget.focusNode,
-                groupId: _tapRegionGroup,
-                textInputAction: TextInputAction.search,
-                decoration: InputDecoration(
-                  labelText: '搜索...',
-                  hintText: '标签、角色或作品名',
-                  contentPadding: const EdgeInsets.fromLTRB(20, 14, 8, 14),
-                  border: _searchBorder(theme.colorScheme.outlineVariant, 1),
-                  enabledBorder: _searchBorder(
-                    theme.colorScheme.outlineVariant,
-                    1,
-                  ),
-                  focusedBorder: _searchBorder(theme.colorScheme.primary, 2),
-                  suffixIcon: ListenableBuilder(
-                    listenable: widget.controller,
-                    builder: (context, _) => Row(
-                      mainAxisSize: MainAxisSize.min,
+        child: widget.expanded
+            // One command bar: search on the left, every filter beside it.
+            ? LayoutBuilder(
+                builder: (context, constraints) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
                       children: [
-                        if (widget.controller.text.isNotEmpty)
-                          IconButton(
-                            tooltip: '清除输入',
-                            icon: const Icon(Icons.close),
-                            onPressed: widget.controller.clear,
+                        SizedBox(
+                          width: (constraints.maxWidth * 0.36).clamp(
+                            260.0,
+                            460.0,
                           ),
-                        IconButton(
-                          tooltip: '搜索作品',
-                          onPressed: widget.onSearch,
-                          icon: const DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: AppTheme.brandGradient,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Padding(
-                              padding: EdgeInsets.all(7),
-                              child: Icon(
-                                Icons.search,
-                                size: 20,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
+                          child: field,
                         ),
+                        const SizedBox(width: AppSpacing.lg),
+                        Expanded(child: chips),
+                        if (clear != null) clear,
                       ],
                     ),
-                  ),
-                ),
-                onTapOutside: (_) => widget.focusNode.unfocus(),
-                onSubmitted: widget.onSubmitted,
-              ),
-            ),
-            if (widget.selectedTags.isNotEmpty) ...[
-              const SizedBox(height: AppSpacing.sm),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 96),
-                child: SingleChildScrollView(
-                  child: Wrap(
-                    spacing: AppSpacing.sm,
-                    runSpacing: AppSpacing.xs,
-                    children: widget.selectedTags,
-                  ),
-                ),
-              ),
-            ],
-            if (widget.expanded) ...[
-              const SizedBox(height: AppSpacing.lg),
-              Text('内容分级', style: theme.textTheme.labelMedium),
-              const SizedBox(height: AppSpacing.sm),
-              Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.xs,
-                children: widget.filters,
-              ),
-            ] else ...[
-              const SizedBox(height: AppSpacing.sm),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    if (widget.siteSelector != null) ...[
-                      widget.siteSelector!,
-                      const SizedBox(
-                        height: 24,
-                        child: VerticalDivider(width: AppSpacing.lg + 1),
-                      ),
+                    if (tags != null) ...[
+                      const SizedBox(height: AppSpacing.sm),
+                      tags,
                     ],
-                    for (final filter in widget.filters)
-                      Padding(
-                        padding: const EdgeInsets.only(right: AppSpacing.sm),
-                        child: filter,
-                      ),
                   ],
                 ),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  field,
+                  if (tags != null) ...[
+                    const SizedBox(height: AppSpacing.sm),
+                    tags,
+                  ],
+                  const SizedBox(height: AppSpacing.sm),
+                  chips,
+                  if (clear != null)
+                    Align(alignment: Alignment.centerLeft, child: clear),
+                ],
               ),
-            ],
-            if (widget.hasQuery)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: widget.onClear,
-                  icon: const Icon(Icons.clear_all),
-                  label: const Text('清空搜索'),
-                ),
-              ),
-            if (widget.expanded) ...[
-              const SizedBox(height: AppSpacing.xl),
-              const Divider(),
-              const SizedBox(height: AppSpacing.lg),
-              const _ShortcutHint(keys: 'Ctrl / ⌘ + F', action: '聚焦搜索'),
-              const SizedBox(height: AppSpacing.sm),
-              const _ShortcutHint(keys: 'Esc', action: '关闭建议或退出多选'),
-            ],
-          ],
+      ),
+    );
+  }
+}
+
+class _KeyCap extends StatelessWidget {
+  const _KeyCap(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ExcludeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.only(right: AppSpacing.xs),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: Text(label, style: theme.textTheme.labelSmall),
+          ),
         ),
       ),
     );
   }
 }
 
-class _ShortcutHint extends StatelessWidget {
-  const _ShortcutHint({required this.keys, required this.action});
-
-  final String keys;
-  final String action;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Wrap(
-      spacing: AppSpacing.sm,
-      runSpacing: AppSpacing.xs,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: theme.colorScheme.outlineVariant),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-            child: Text(keys, style: theme.textTheme.labelSmall),
-          ),
-        ),
-        Text(action, style: theme.textTheme.bodySmall),
-      ],
-    );
-  }
-}
-
+/// Names what the gallery is showing. Without a query the roomy form greets
+/// the user instead of repeating a generic title.
 class GallerySectionHeader extends StatelessWidget {
   const GallerySectionHeader({
     super.key,
@@ -400,6 +384,7 @@ class GallerySectionHeader extends StatelessWidget {
     required this.onRefresh,
     required this.onSelect,
     this.onLoadMore,
+    this.title,
     this.compact = false,
   });
 
@@ -408,13 +393,18 @@ class GallerySectionHeader extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback? onSelect;
   final VoidCallback? onLoadMore;
+  final String? title;
   final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final titleStyle = theme.textTheme.headlineSmall;
+    final title = this.title;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+      padding: compact
+          ? const EdgeInsets.fromLTRB(16, 4, 8, 0)
+          : const EdgeInsets.fromLTRB(20, 12, 12, 4),
       child: Row(
         children: [
           Expanded(
@@ -422,7 +412,20 @@ class GallerySectionHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (!compact) ...[
-                  Text('浏览作品', style: theme.textTheme.titleLarge),
+                  if (title == null)
+                    BrandGradientMask(
+                      child: Text(
+                        galleryGreeting(DateTime.now()),
+                        style: titleStyle,
+                      ),
+                    )
+                  else
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: titleStyle,
+                    ),
                   const SizedBox(height: 2),
                 ],
                 Text(

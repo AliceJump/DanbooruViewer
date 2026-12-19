@@ -8,9 +8,11 @@ import 'package:danbooru_viewer/favorites_manager.dart';
 import 'package:danbooru_viewer/favorites_page.dart';
 import 'package:danbooru_viewer/full_screen_image_page.dart';
 import 'package:danbooru_viewer/gallery_controls.dart';
+import 'package:danbooru_viewer/gallery_grid.dart';
 import 'package:danbooru_viewer/main.dart';
 import 'package:danbooru_viewer/media_utils.dart';
 import 'package:danbooru_viewer/network/app_network_service.dart';
+import 'package:danbooru_viewer/post_detail_page.dart';
 import 'package:danbooru_viewer/tag_blocklist.dart';
 import 'package:danbooru_viewer/theme_preferences.dart';
 import 'package:flutter/foundation.dart';
@@ -506,6 +508,105 @@ void main() {
     expect(tall.width, square.width);
     expect(tall.height, closeTo(tall.width / 0.56, 0.01));
     expect(square.height, square.width);
+    expect(tester.takeException(), isNull);
+  });
+
+  Future<void> pumpHome(
+    WidgetTester tester,
+    Size size,
+    Future<http.Response> Function(Uri) fetch,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: MyHomePage(
+          title: 'Danbooru Viewer',
+          fetchPosts: fetch,
+          completionService: FakeCompletionService(),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  http.Response onePost() => http.Response(
+    jsonEncode([
+      {'id': 1, 'rating': 'g', 'tag_string': 'a'},
+    ]),
+    200,
+  );
+
+  testWidgets('wide home is one command bar above a full-width gallery', (
+    tester,
+  ) async {
+    await pumpHome(tester, const Size(1440, 900), (_) async => onePost());
+    await tester.pump();
+    final field = tester.getRect(find.byType(TextField));
+    final site = tester.getRect(find.byKey(const ValueKey('site_yandere')));
+    expect(site.left, greaterThan(field.right));
+    expect(site.center.dy, closeTo(field.center.dy, 12));
+    expect(tester.getSize(find.byType(GridView)).width, 1440);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('first load shows a gallery-shaped skeleton', (tester) async {
+    final pending = Completer<http.Response>();
+    await pumpHome(tester, const Size(375, 812), (_) => pending.future);
+    expect(find.byType(GallerySkeleton), findsOneWidget);
+    expect(find.bySemanticsLabel('正在加载作品'), findsOneWidget);
+    expect(find.byType(GridView), findsNothing);
+
+    pending.complete(onePost());
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(GallerySkeleton), findsNothing);
+    expect(find.byType(GridView), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('revealing a tag stops below the floating detail bar', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: PostDetailPage(
+          posts: [
+            Post(
+              id: 1,
+              rating: 'g',
+              tagString: 'a',
+              // Long enough that revealing a tag is not clamped by the end of
+              // the page.
+              tagStringGeneral: List.generate(300, (i) => 'tag_$i').join(' '),
+            ),
+          ],
+          initialIndex: 0,
+          completionDisplayByValue: const {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final chip = find.byKey(const ValueKey('post_tag_chip_tag_30'));
+    await tester.ensureVisible(chip);
+    await tester.pumpAndSettle();
+    // Without the reveal inset the chip lands at y = 0, under the bar.
+    expect(tester.getTopLeft(chip).dy, closeTo(kToolbarHeight, 1));
+    expect(chip.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -1456,12 +1456,7 @@ class _MyHomePageState extends State<MyHomePage> {
   Widget _buildGallery() {
     if (_visiblePosts.isEmpty) {
       if (_isLoading) {
-        return const GalleryEmptyState(
-          icon: Icons.photo_library_outlined,
-          title: '正在加载作品',
-          subtitle: '精彩内容即将呈现',
-          action: SizedBox(width: 180, child: LinearProgressIndicator()),
-        );
+        return const GallerySkeleton();
       }
       if (_postsError != null) {
         return GalleryEmptyState(
@@ -1609,6 +1604,9 @@ class _MyHomePageState extends State<MyHomePage> {
                             if (!showFeedback || !compact)
                               GallerySectionHeader(
                                 compact: narrow || compact,
+                                title: _activeQueryTags.isEmpty
+                                    ? null
+                                    : _activeQuerySummary,
                                 count: _visiblePosts.length,
                                 isLoading: _isLoading,
                                 onRefresh: () => _fetchPosts(isRefresh: true),
@@ -1700,28 +1698,10 @@ class _MyHomePageState extends State<MyHomePage> {
                     expanded: expanded,
                     displayMode: displayMode,
                   );
-                  if (expanded) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(
-                          width: 304,
-                          child: Material(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.surfaceContainerLow,
-                            child: SingleChildScrollView(child: panel),
-                          ),
-                        ),
-                        const VerticalDivider(width: 1),
-                        Expanded(child: _buildGalleryPane()),
-                      ],
-                    );
-                  }
                   return Column(
                     children: [
                       GalleryChromeRegion(
-                        collapsed: _mobileChromeCollapsed,
+                        collapsed: narrow && _mobileChromeCollapsed,
                         child: Focus(
                           focusNode: _searchRegionFocusNode,
                           skipTraversal: true,
@@ -1739,7 +1719,7 @@ class _MyHomePageState extends State<MyHomePage> {
                           ),
                         ),
                       ),
-                      Expanded(child: _buildGalleryPane(narrow: true)),
+                      Expanded(child: _buildGalleryPane(narrow: narrow)),
                     ],
                   );
                 },

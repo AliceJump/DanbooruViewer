@@ -319,29 +319,57 @@ class TagBlocklistStatus extends StatelessWidget {
             : store.temporarilyShow
             ? '正在临时显示被屏蔽的作品'
             : '已屏蔽 $hiddenCount 项';
+        final scheme = Theme.of(context).colorScheme;
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: Wrap(
-            spacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(status),
-              if (store.enabled && store.loadError == null)
-                TextButton(
-                  onPressed: () =>
-                      store.setTemporarilyShow(!store.temporarilyShow),
-                  child: Text(store.temporarilyShow ? '恢复屏蔽' : '临时显示'),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: SizedBox(
+              width: double.infinity,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+                child: Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ExcludeSemantics(
+                          child: Icon(
+                            store.loadError != null
+                                ? Icons.error_outline
+                                : Icons.visibility_off_outlined,
+                            size: 18,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(child: Text(status)),
+                      ],
+                    ),
+                    if (store.enabled && store.loadError == null)
+                      TextButton(
+                        onPressed: () =>
+                            store.setTemporarilyShow(!store.temporarilyShow),
+                        child: Text(store.temporarilyShow ? '恢复屏蔽' : '临时显示'),
+                      ),
+                    TextButton(
+                      onPressed: () => Navigator.push<void>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => TagBlocklistPage(blocklist: store),
+                        ),
+                      ),
+                      child: const Text('管理屏蔽'),
+                    ),
+                  ],
                 ),
-              TextButton(
-                onPressed: () => Navigator.push<void>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => TagBlocklistPage(blocklist: store),
-                  ),
-                ),
-                child: const Text('管理屏蔽'),
               ),
-            ],
+            ),
           ),
         );
       },

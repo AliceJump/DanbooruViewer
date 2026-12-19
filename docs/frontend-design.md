@@ -75,10 +75,18 @@ focuses it. Hidden controls are excluded from pointer, keyboard and accessibilit
 interaction. Reduced-motion preferences disable the transition; accessible
 navigation keeps automatic hiding off and retains the explicit toggle.
 
-At 840 pixels and wider, a 304-pixel sidebar holds
-search and filters beside the gallery. The gallery uses its remaining width to
-choose columns. Its header and error area share a bounded scrollable region so
-short windows keep a visible image grid.
+At 840 pixels and wider there is no sidebar. Search and every filter share one
+command bar above the gallery: the search field on the left (36% of the width,
+260–460 pixels), then the site and rating chips, with selected tags on a
+second line. The gallery takes the full window width. The wide layout is the
+same widget tree as the narrow one, only it never collapses, so resizing keeps
+the gallery state. Its header names what is shown — the committed query, or a
+time-of-day greeting when there is none — and shares a bounded scrollable
+region with the error area so short windows keep a visible image grid.
+
+The first load shows `GallerySkeleton`, a pulsing waterfall of tinted tiles in
+the shape of the gallery, instead of a message and a progress bar. It is
+announced to assistive technology as `正在加载作品`.
 
 Post detail pages use a unified `CustomScrollView` in portrait so aspect-ratio
 media (`30%`–`68%` viewport height) scrolls naturally with Booru 5-category
@@ -134,10 +142,22 @@ greets by time of day (`galleryGreeting`).
 
 ## Detail page atmosphere
 
+The detail page is immersive: there is no app bar. The media runs to the top
+edge of the screen, and back, save, favorite and share float over it as dark
+glass buttons. The post number is the headline of an info sheet whose rounded
+edge overlaps the bottom of the media. As the sheet scrolls up the floating
+bar fades to a solid surface; until it is solid, taps between the buttons fall
+through to the media. `_SliverRevealInset` reports the bar's height to the
+viewport as an obstruction, so scrolling a tag into view — by focus traversal
+or `ensureVisible` — stops below the bar rather than underneath it.
+
 The area behind the media shows a blurred, dimmed copy of the post's preview
 (`_AmbientBackdrop`), cross-fading between posts, so each artwork colors its
-own page. Becoming a favorite bounces the heart and throws a ring of
-brand-colored sparks; the favorite color is a fixed warm pink.
+own page. Adding a favorite bounces the heart and throws a ring of
+brand-colored sparks; a saved state that merely finished loading does not
+celebrate. The favorite color is a fixed warm pink.
+
+Collection tabs are pill-shaped, and the blocklist status is a tonal banner.
 
 Controls drawn on top of artwork (`AppTheme.mediaScrim` / `onMediaScrim`) stay
 dark with light content in both themes: the media behind them can be any color,
