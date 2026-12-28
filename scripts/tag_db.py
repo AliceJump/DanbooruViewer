@@ -27,7 +27,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = ROOT / "cache" / "danbooru_tags.db"
 
-_write_lock = threading.RLock()
+_connection_lock = threading.RLock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tags (
@@ -226,9 +226,9 @@ def _tag_values(payload: dict) -> dict:
 class TagDB:
     """Thread-safe facade over the SQLite tag database.
 
-    Concurrency notes: batch_sync_tags.py syncs with a thread pool, so the
-    underlying connection is opened with check_same_thread=False and all
-    writes are serialized through a global lock plus WAL journaling.
+    Workers share a connection and its prepared statement cache. Hold the same
+    reentrant lock for each full read (execute through fetch) and each write
+    transaction. WAL coordinates separate connections, not these workers.
     """
 
     def __init__(self, path: Path = DB_PATH):
@@ -237,7 +237,7 @@ class TagDB:
 
     @property
     def conn(self) -> sqlite3.Connection:
-        with _write_lock:
+        with _connection_lock:
             if self._conn is None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 conn = sqlite3.connect(str(self.path), check_same_thread=False)
@@ -267,13 +267,21 @@ class TagDB:
                     conn.close()
                     raise
                 self._conn = conn
-        return self._conn
+            return self._conn
 
     def close(self):
-        if self._conn is not None:
-            with _write_lock:
+        with _connection_lock:
+            if self._conn is not None:
                 self._conn.close()
                 self._conn = None
+
+    def _fetchone(self, sql: str, params=()) -> tuple | None:
+        with _connection_lock:
+            return self.conn.execute(sql, params).fetchone()
+
+    def _fetchall(self, sql: str, params=()) -> list[tuple]:
+        with _connection_lock:
+            return self.conn.execute(sql, params).fetchall()
 
     # ------------------------------------------------------------------
     # tags
@@ -281,7 +289,7 @@ class TagDB:
     def upsert_tag(self, payload: dict):
         """Insert or update a complete sync payload, including empty lists."""
         values = _tag_values(payload)
-        with _write_lock, self.conn:
+        with _connection_lock, self.conn:
             self.conn.execute(_UPSERT_TAG, values)
 
     def upsert_tags_many(self, payloads: list[dict]):
@@ -289,7 +297,7 @@ class TagDB:
         rows = [_tag_values(payload) for payload in payloads if payload.get("tag")]
         if not rows:
             return
-        with _write_lock, self.conn:
+        with _connection_lock, self.conn:
             self.conn.executemany(_UPSERT_TAG, rows)
 
     def import_tags(self, payloads: list[dict]):
@@ -301,7 +309,7 @@ class TagDB:
         """
         if not payloads:
             return
-        with _write_lock:
+        with _connection_lock:
             conn = self.conn
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -324,7 +332,7 @@ class TagDB:
         """
         if not rows:
             return
-        with _write_lock, self.conn:
+        with _connection_lock, self.conn:
             self.conn.executemany(
                 """INSERT INTO tags
                        (name, tag_id, slug, category, post_count, updated_at,
@@ -367,59 +375,59 @@ class TagDB:
         }
 
     def get_tag(self, name: str) -> dict | None:
-        row = self.conn.execute(
+        row = self._fetchone(
             "SELECT name, tag_id, slug, category, post_count, updated_at, "
             "wiki_other_names, aliases, completion_candidates, version "
             "FROM tags WHERE name = ?",
             (name,),
-        ).fetchone()
+        )
         return self._row_to_payload(row)
 
     def has_tag(self, name: str) -> bool:
-        return self.conn.execute(
+        return self._fetchone(
             "SELECT 1 FROM tags WHERE name = ?", (name,)
-        ).fetchone() is not None
+        ) is not None
 
     def get_tag_by_slug(self, slug: str) -> dict | None:
-        row = self.conn.execute(
+        row = self._fetchone(
             "SELECT name, tag_id, slug, category, post_count, updated_at, "
             "wiki_other_names, aliases, completion_candidates, version "
             "FROM tags WHERE slug = ?",
             (slug,),
-        ).fetchone()
+        )
         return self._row_to_payload(row)
 
     def list_tags(self) -> list[dict]:
-        rows = self.conn.execute(
+        rows = self._fetchall(
             "SELECT name, tag_id, slug, category, post_count, updated_at, "
             "wiki_other_names, aliases, completion_candidates, version "
             "FROM tags ORDER BY name"
-        ).fetchall()
+        )
         return [p for r in rows if (p := self._row_to_payload(r)) is not None]
 
     def list_successful_tags(self) -> list[str]:
-        rows = self.conn.execute(
+        rows = self._fetchall(
             "SELECT tag FROM sync_status WHERE status = 'success' ORDER BY tag"
-        ).fetchall()
+        )
         return [r[0] for r in rows]
 
     def count_tags(self) -> int:
-        return self.conn.execute("SELECT COUNT(*) FROM tags").fetchone()[0]
+        return self._fetchone("SELECT COUNT(*) FROM tags")[0]
 
     def existing_tag_ids(self, tag_ids: list[int]) -> set[int]:
         """Return the subset of `tag_ids` that already exist in the tags table."""
         if not tag_ids:
             return set()
         placeholders = ",".join("?" * len(tag_ids))
-        rows = self.conn.execute(
+        rows = self._fetchall(
             f"SELECT tag_id FROM tags WHERE tag_id IN ({placeholders})",
             tag_ids,
-        ).fetchall()
+        )
         return {r[0] for r in rows}
 
 
     def delete_tag(self, name: str):
-        with _write_lock:
+        with _connection_lock:
             self.conn.execute("DELETE FROM tags WHERE name = ?", (name,))
             self.conn.commit()
 
@@ -435,7 +443,7 @@ class TagDB:
         last_sync_time: str | None = None,
         last_failed_at: str | None = None,
     ):
-        with _write_lock, self.conn:
+        with _connection_lock, self.conn:
             self.conn.execute(
                 _UPSERT_SYNC_STATUS,
                 (tag, status, reason, failures or 0, last_sync_time, last_failed_at),
@@ -451,7 +459,7 @@ class TagDB:
         """
         if not rows:
             return
-        with _write_lock, self.conn:
+        with _connection_lock, self.conn:
             self.conn.executemany(
                 """INSERT INTO sync_status
                        (tag, status, reason, failures, last_sync_time, last_failed_at, version)
@@ -468,11 +476,11 @@ class TagDB:
             self.conn.commit()
 
     def get_sync_status(self, tag: str) -> dict | None:
-        row = self.conn.execute(
+        row = self._fetchone(
             "SELECT tag, status, reason, failures, last_sync_time, last_failed_at, version "
             "FROM sync_status WHERE tag = ?",
             (tag,),
-        ).fetchone()
+        )
         if row is None:
             return None
         return {
@@ -490,14 +498,14 @@ class TagDB:
             "tag, status, reason, failures, last_sync_time, last_failed_at, version"
         )
         if status is None:
-            rows = self.conn.execute(
+            rows = self._fetchall(
                 f"SELECT {columns} FROM sync_status"
-            ).fetchall()
+            )
         else:
-            rows = self.conn.execute(
+            rows = self._fetchall(
                 f"SELECT {columns} FROM sync_status WHERE status = ?",
                 (status,),
-            ).fetchall()
+            )
         return {
             r[0]: {
                 "tag": r[0],
@@ -512,7 +520,7 @@ class TagDB:
         }
 
     def remove_sync_status(self, tag: str):
-        with _write_lock:
+        with _connection_lock:
             self.conn.execute("DELETE FROM sync_status WHERE tag = ?", (tag,))
             self.conn.commit()
 
@@ -520,9 +528,9 @@ class TagDB:
     # api cursor
     # ------------------------------------------------------------------
     def load_cursor(self) -> dict:
-        row = self.conn.execute(
+        row = self._fetchone(
             "SELECT min_id, max_id, updated_at FROM api_cursor WHERE id = 1"
-        ).fetchone()
+        )
         if row is None:
             return {}
         mid, mad, updated_at = row
@@ -533,7 +541,7 @@ class TagDB:
         }
 
     def clear_cursor(self):
-        with _write_lock:
+        with _connection_lock:
             self.conn.execute("DELETE FROM api_cursor WHERE id = 1")
             self.conn.commit()
 
@@ -542,7 +550,7 @@ class TagDB:
         mad = cursor.get("max_id")
         if not isinstance(mid, int) or not isinstance(mad, int):
             return
-        with _write_lock:
+        with _connection_lock:
             self.conn.execute(
                 """INSERT INTO api_cursor (id, min_id, max_id, updated_at)
                    VALUES (1, ?, ?, ?)
@@ -558,9 +566,9 @@ class TagDB:
     # sync metadata (keyed by slug, matches view.load_sync_metadata format)
     # ------------------------------------------------------------------
     def load_metadata(self) -> dict:
-        rows = self.conn.execute(
+        rows = self._fetchall(
             "SELECT slug, tag, last_sync_time, version FROM sync_metadata"
-        ).fetchall()
+        )
         return {
             slug: {"tag": tag, "last_sync_time": last_sync_time, "version": version}
             for slug, tag, last_sync_time, version in rows
@@ -569,7 +577,7 @@ class TagDB:
 
     def save_metadata(self, metadata: dict):
         """metadata: {slug: {"tag": str, "last_sync_time": str, "version": int}}"""
-        with _write_lock, self.conn:
+        with _connection_lock, self.conn:
             self.conn.executemany(
                 """INSERT INTO sync_metadata (slug, tag, last_sync_time, version)
                    VALUES (?, ?, ?, ?)
@@ -596,7 +604,7 @@ class TagDB:
         """rows: (tag_id, name, created_at). INSERT OR IGNORE by tag_id."""
         if not rows:
             return 0
-        with _write_lock:
+        with _connection_lock:
             cur = self.conn.executemany(
                 """INSERT OR IGNORE INTO sync_queue
                        (tag_id, name, created_at, status, enqueued_at)
@@ -623,7 +631,7 @@ class TagDB:
         if not rows:
             return 0
         now = time.time()
-        with _write_lock, self.conn:
+        with _connection_lock, self.conn:
             cursor = self.conn.executemany(
                 """INSERT INTO sync_queue
                        (tag_id, name, created_at, status, enqueued_at)
@@ -653,7 +661,7 @@ class TagDB:
 
     def requeue_failed(self) -> int:
         """Retry failed queue items on the next sync run, unless blocked."""
-        with _write_lock:
+        with _connection_lock:
             cur = self.conn.execute(
                 """UPDATE sync_queue
                    SET status='pending', claimed_by=NULL, claimed_at=NULL, claim_token=NULL, done_at=NULL
@@ -677,7 +685,7 @@ class TagDB:
         import time as _t
         now = _t.time()
         token = uuid4().hex
-        with _write_lock:
+        with _connection_lock:
             self.conn.execute("BEGIN IMMEDIATE")
             try:
                 self.conn.execute(
@@ -712,7 +720,7 @@ class TagDB:
             raise ValueError("completion requires the claim returned by claim_batch")
         if status not in ("synced", "failed", "skipped", "blocked"):
             raise ValueError(f"invalid completion status: {status}")
-        with _write_lock:
+        with _connection_lock:
             conn = self.conn
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -755,7 +763,7 @@ class TagDB:
 
     def mark_done(self, tag_id: int, status: str):
         """Legacy unclaimed-row update; active workers must use complete_claim."""
-        with _write_lock:
+        with _connection_lock:
             self.conn.execute(
                 "UPDATE sync_queue SET status=?, done_at=? WHERE tag_id=? AND status!='claimed'",
                 (status, now_iso(), tag_id),
@@ -764,27 +772,27 @@ class TagDB:
 
     def queue_count(self, status: str | None = None) -> int:
         if status is None:
-            n = self.conn.execute("SELECT COUNT(*) FROM sync_queue").fetchone()[0]
+            n = self._fetchone("SELECT COUNT(*) FROM sync_queue")[0]
         else:
-            n = self.conn.execute(
+            n = self._fetchone(
                 "SELECT COUNT(*) FROM sync_queue WHERE status=?", (status,)
-            ).fetchone()[0]
+            )[0]
         return n
 
     def queue_status_counts(self) -> dict:
-        rows = self.conn.execute(
+        rows = self._fetchall(
             "SELECT status, COUNT(*) FROM sync_queue GROUP BY status"
-        ).fetchall()
+        )
         return {r[0]: r[1] for r in rows}
 
     def queue_pending_ids(self) -> set[int]:
-        rows = self.conn.execute(
+        rows = self._fetchall(
             "SELECT tag_id FROM sync_queue WHERE status='pending'"
-        ).fetchall()
+        )
         return {r[0] for r in rows}
 
     def drop_queue(self):
-        with _write_lock:
+        with _connection_lock:
             self.conn.execute("DELETE FROM sync_queue")
             self.conn.commit()
 
@@ -792,15 +800,15 @@ class TagDB:
     # checkpoint
     # ------------------------------------------------------------------
     def load_checkpoint(self) -> dict | None:
-        row = self.conn.execute(
+        row = self._fetchone(
             "SELECT data FROM checkpoint WHERE id = 1"
-        ).fetchone()
+        )
         if row is None:
             return None
         return _loads(row[0])
 
     def save_checkpoint(self, data: dict):
-        with _write_lock:
+        with _connection_lock:
             self.conn.execute(
                 """INSERT INTO checkpoint (id, data) VALUES (1, ?)
                    ON CONFLICT(id) DO UPDATE SET data = excluded.data""",

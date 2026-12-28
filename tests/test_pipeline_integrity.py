@@ -1,5 +1,6 @@
 """Offline regressions for data retention, queue retries, and network failures."""
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import datetime, timezone
 import hashlib
@@ -9,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -327,6 +329,57 @@ class QueueIntegrityTest(TemporaryDatabaseTest):
                                idle_stop=1, poll=0, force=False)
         with patch.object(view, "set_request_rate"):
             return pipeline.run_sync(args)
+
+    def test_concurrent_worker_lookups_return_only_the_requested_row(self):
+        workers = 4
+        start = threading.Barrier(workers)
+        for i in range(workers):
+            self.db.set_sync_status(f"tag_{i}", "failed", failures=i + 1)
+            if i % 2 == 0:
+                self.db.upsert_tag(payload(f"tag_{i}", i + 1))
+
+        def read(i):
+            name = f"tag_{i}"
+            start.wait(timeout=5)
+            # Reuse the same parameterized statements on the shared connection.
+            for _ in range(250):
+                row = self.db.get_sync_status(name)
+                self.assertIsNotNone(row)
+                self.assertEqual((row["tag"], row["status"], row["failures"]),
+                                 (name, "failed", i + 1))
+                self.assertEqual(self.db.has_tag(name), i % 2 == 0)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(read, range(workers)))
+
+    def test_four_worker_sync_retries_skips_and_commits_matching_rows(self):
+        tags = {f"tag_{i}": i for i in range(1, 9)}
+        self.db.enqueue_many([(i, name, None) for name, i in tags.items()])
+        self.db.set_sync_status("tag_1", "failed", failures=1)
+        self.db.mark_done(1, "failed")
+        self.db.upsert_tag(payload("tag_5", 5))
+        self.db.set_sync_status("tag_5", "success")
+        fetching = threading.Barrier(4)
+
+        def fetch(name, *, persist_files):
+            self.assertFalse(persist_files)
+            if tags[name] <= 4:
+                # All workers must be free to fetch outside the database lock.
+                fetching.wait(timeout=5)
+            return payload(name, tags[name])
+
+        args = ["tag_pipeline.py", "sync", "--workers", "4", "--idle-stop", "1"]
+        with patch.object(sys, "argv", args), patch.object(view, "set_request_rate"), patch.object(
+            view, "sync_data", side_effect=fetch,
+        ) as api:
+            self.assertEqual(pipeline.main(), 0)
+            self.assertEqual(pipeline.main(), 0)
+        self.assertCountEqual([call.args[0] for call in api.call_args_list], tags.keys() - {"tag_5"})
+        self.assertEqual(self.db.queue_status_counts(), {"synced": 7, "skipped": 1})
+        for name, tag_id in tags.items():
+            self.assertEqual(self.db.get_tag(name), payload(name, tag_id))
+            row = self.db.get_sync_status(name)
+            self.assertEqual((row["status"], row["failures"]), ("success", 0))
 
     def test_failed_sync_is_not_a_successful_process(self):
         self.db.enqueue_many([(1, "sample", None)])
